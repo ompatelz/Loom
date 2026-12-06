@@ -2,7 +2,7 @@
 
 **A Python workflow engine designed to pick up after a worker crash.** The design stores workflow decisions in PostgreSQL and replays them to recover progress.
 
-**Status:** the replay core and PostgreSQL persistence milestones are implemented. The next milestone is worker crash recovery with bounded retries and an idempotent effect store.
+**Status:** Loom supports replay, PostgreSQL persistence, and bounded recovery of sequential activities. Durable timers and approval signals are next.
 
 ## Run the replay milestone
 
@@ -31,6 +31,8 @@ uv run --locked pytest -q
 ```
 
 Wait for `docker exec loom-postgres pg_isready` to report that PostgreSQL is accepting connections before running the demo. The integration tests use isolated schemas and skip when `LOOM_TEST_DSN` is unset.
+
+With `LOOM_DSN` still set, run `uv run --locked python -m loom.recovery_demo`. Two Python worker processes exercise the crash window. The first exits abruptly after committing a mock artifact in a separate SQLite database. The replacement waits for the task to become claimable, reuses the saved artifact, and completes the workflow. The JSON report includes both attempts, the effect row count, and the committed history. The mock effect and its receipt are stored in the same row. For an external service, its activity handler must supply an equivalent idempotency guarantee. [Python process exit](https://docs.python.org/3.12/library/os.html#os._exit) · [SQLite transaction context](https://docs.python.org/3.12/library/sqlite3.html#how-to-use-the-connection-context-manager)
 
 ## Start here
 
