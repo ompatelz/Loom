@@ -57,7 +57,7 @@ class InvalidHistory(ValueError):
     """Recorded events do not describe a valid sequential execution."""
 
 
-def _canonical(value: JSONValue) -> str:
+def canonical_json(value: JSONValue) -> str:
     # Python equality treats True and 1 as equal. JSON preserves that distinction.
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -93,7 +93,7 @@ def replay(
                     f"Workflow yielded duplicate step ID {activity.step_id!r}"
                 )
             step_ids.add(activity.step_id)
-            arguments = _canonical(activity.arguments)
+            arguments = canonical_json(activity.arguments)
 
             scheduled = next(events, None)
             if scheduled is None:
@@ -102,7 +102,11 @@ def replay(
                 raise InvalidHistory(f"Expected a schedule event, found {scheduled!r}")
 
             recorded = scheduled.activity
-            if (recorded.step_id, recorded.name, _canonical(recorded.arguments)) != (
+            if (
+                recorded.step_id,
+                recorded.name,
+                canonical_json(recorded.arguments),
+            ) != (
                 activity.step_id,
                 activity.name,
                 arguments,
