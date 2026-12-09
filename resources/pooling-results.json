@@ -1,0 +1,217 @@
+{
+  "settings": {
+    "workflows": 15,
+    "workers": [
+      1,
+      4
+    ],
+    "replay_sizes": [
+      10,
+      100,
+      1000
+    ],
+    "replay_repeats": 20,
+    "compare_pool": true,
+    "trials": 4,
+    "python": "3.12.9",
+    "psycopg": "3.3.9",
+    "postgresql": "17.12",
+    "os": "Windows-11-10.0.26300-SP0",
+    "psycopg_pool": "3.3.4"
+  },
+  "replay": [
+    {
+      "activities": 10,
+      "events": 20,
+      "median_ms": 0.212
+    },
+    {
+      "activities": 100,
+      "events": 200,
+      "median_ms": 4.408
+    },
+    {
+      "activities": 1000,
+      "events": 2000,
+      "median_ms": 28.186
+    }
+  ],
+  "engine": [
+    {
+      "trial": 1,
+      "mode": "unpooled",
+      "workers": 1,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 22.773771,
+      "workflows_per_s": 0.659,
+      "task_p50_ms": 296.391,
+      "task_p95_ms": 377.365
+    },
+    {
+      "trial": 1,
+      "mode": "pooled",
+      "workers": 1,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 4.430782,
+      "workflows_per_s": 3.385,
+      "task_p50_ms": 57.388,
+      "task_p95_ms": 69.885
+    },
+    {
+      "trial": 2,
+      "mode": "pooled",
+      "workers": 1,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 3.725372,
+      "workflows_per_s": 4.026,
+      "task_p50_ms": 51.975,
+      "task_p95_ms": 69.476
+    },
+    {
+      "trial": 2,
+      "mode": "unpooled",
+      "workers": 1,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 17.58394,
+      "workflows_per_s": 0.853,
+      "task_p50_ms": 229.788,
+      "task_p95_ms": 278.467
+    },
+    {
+      "trial": 3,
+      "mode": "unpooled",
+      "workers": 1,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 17.05544,
+      "workflows_per_s": 0.879,
+      "task_p50_ms": 228.925,
+      "task_p95_ms": 276.158
+    },
+    {
+      "trial": 3,
+      "mode": "pooled",
+      "workers": 1,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 4.362048,
+      "workflows_per_s": 3.439,
+      "task_p50_ms": 56.678,
+      "task_p95_ms": 69.386
+    },
+    {
+      "trial": 4,
+      "mode": "pooled",
+      "workers": 1,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 4.349709,
+      "workflows_per_s": 3.449,
+      "task_p50_ms": 57.884,
+      "task_p95_ms": 66.184
+    },
+    {
+      "trial": 4,
+      "mode": "unpooled",
+      "workers": 1,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 18.0144,
+      "workflows_per_s": 0.833,
+      "task_p50_ms": 232.087,
+      "task_p95_ms": 284.603
+    },
+    {
+      "trial": 1,
+      "mode": "unpooled",
+      "workers": 4,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 5.430981,
+      "workflows_per_s": 2.762,
+      "task_p50_ms": 274.964,
+      "task_p95_ms": 355.549
+    },
+    {
+      "trial": 1,
+      "mode": "pooled",
+      "workers": 4,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 1.124856,
+      "workflows_per_s": 13.335,
+      "task_p50_ms": 57.067,
+      "task_p95_ms": 78.508
+    },
+    {
+      "trial": 2,
+      "mode": "pooled",
+      "workers": 4,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 1.051396,
+      "workflows_per_s": 14.267,
+      "task_p50_ms": 51.728,
+      "task_p95_ms": 83.468
+    },
+    {
+      "trial": 2,
+      "mode": "unpooled",
+      "workers": 4,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 4.904594,
+      "workflows_per_s": 3.058,
+      "task_p50_ms": 246.668,
+      "task_p95_ms": 362.54
+    },
+    {
+      "trial": 3,
+      "mode": "unpooled",
+      "workers": 4,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 4.713935,
+      "workflows_per_s": 3.182,
+      "task_p50_ms": 233.924,
+      "task_p95_ms": 300.625
+    },
+    {
+      "trial": 3,
+      "mode": "pooled",
+      "workers": 4,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 1.178811,
+      "workflows_per_s": 12.725,
+      "task_p50_ms": 59.429,
+      "task_p95_ms": 87.164
+    },
+    {
+      "trial": 4,
+      "mode": "pooled",
+      "workers": 4,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 1.132116,
+      "workflows_per_s": 13.25,
+      "task_p50_ms": 55.477,
+      "task_p95_ms": 81.729
+    },
+    {
+      "trial": 4,
+      "mode": "unpooled",
+      "workers": 4,
+      "workflows": 15,
+      "tasks": 75,
+      "elapsed_seconds": 4.792285,
+      "workflows_per_s": 3.13,
+      "task_p50_ms": 238.825,
+      "task_p95_ms": 299.584
+    }
+  ]
+}

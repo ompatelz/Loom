@@ -75,3 +75,22 @@ small (100 tasks), with no warm-up, confidence intervals or repeated trials.
 Simulation deadlines default to 180 s and CI sets `LOOM_SIM_DEADLINE_S=240`; the job has a
 20-minute limit. The core demo's own 15 s/20 s deadlines are not changed here.
 The pytest step fails if any test is skipped, so a missing PostgreSQL cannot pass silently.
+
+## PostgreSQL connection pooling comparison
+
+This experiment compares opening a connection per store operation with reusing connections from a warm Psycopg pool. It uses the same engine, two-activity workflow, PostgreSQL instance, and queue size in both modes. The pool holds one connection per worker thread. Each timed trial starts after pool initialization, schema migration, and enqueue. It ends after all worker threads drain the queue. Each trial uses a fresh schema and verifies that all workflows completed and each produced five task samples.
+
+Four pairs run at each of one and four workers, with 15 workflows per trial. The two modes run in alternating order across pairs. Task p95 measures elapsed time inside successful `work_once` calls, including database operations and handler work. It does not include time spent waiting in the queue or measure external service latency. Each table cell uses the median of four trial-level metrics. [Psycopg connection pools](https://www.psycopg.org/psycopg3/docs/advanced/pool.html)
+
+| Worker threads | Unpooled workflows/s | Pooled workflows/s | Unpooled task p95 | Pooled task p95 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.84 | 3.44 | 281.54 ms | 69.43 ms |
+| 4 | 3.09 | 13.29 | 328.09 ms | 82.60 ms |
+
+The 16 trials completed 240 workflows and measured 1,200 successful tasks. With four workers, the warm pool delivered 4.30× the throughput and about 75% lower task p95 in this experiment. The database was PostgreSQL 17.12 in Docker Desktop on a Windows laptop with an Intel Core i7-13700H. This is a single-machine comparison with small mock activities. The result will depend on connection setup cost, network placement, and handler workload. Pooling is opt-in for the benchmark. The server and CLI worker still use the default connection-per-operation behavior.
+
+```powershell
+uv run --locked --group benchmark python -m loom.benchmark --compare-pool --workflows 15 --trials 4 --workers 1 4
+```
+
+Set `LOOM_DSN` to a disposable PostgreSQL database first. [Raw results and versions](../resources/pooling-results.json)

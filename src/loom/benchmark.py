@@ -12,7 +12,10 @@ import platform
 import statistics
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import timedelta
+from importlib.metadata import PackageNotFoundError, version
+from math import ceil
 from time import perf_counter
 
 import psycopg
@@ -60,24 +63,58 @@ def bench_replay(sizes=(10, 100, 1000), repeats=20) -> list[dict]:
 
 def bench_engine(dsn: str, workflows=20, workers=(1, 4)) -> list[dict]:
     """Drain `workflows` two-activity runs (5 tasks each) with N polling threads."""
+    return [_measure_engine(dsn, workflows, n) for n in workers]
+
+
+def compare_connections(
+    dsn: str, workflows: int, workers: tuple[int, ...], trials: int
+) -> list[dict]:
+    """Alternate connection mode order for each worker count in independent schemas."""
+    rows = []
+    for count in workers:
+        for trial in range(1, trials + 1):
+            order = (False, True) if trial % 2 else (True, False)
+            for pooled in order:
+                rows.append(
+                    {"trial": trial, "mode": "pooled" if pooled else "unpooled"}
+                    | _measure_engine(dsn, workflows, count, pooled=pooled)
+                )
+    return rows
+
+
+def _measure_engine(
+    dsn: str, workflows: int, workers: int, *, pooled: bool = False
+) -> dict:
     handlers = {
         "generate_artifact": lambda *_: {"a": 1},
         "record_review": lambda *_: {"r": 1},
     }
-    rows = []
-    for n in workers:
-        with isolated_schema(dsn) as schema_dsn:
-            store = Store(schema_dsn)
-            store.migrate()
-            queue = f"bench-{n}"
-            for i in range(workflows):
-                store.start(f"{queue}-{i}", "review", queue, {"i": i})
-            latencies: list[float] = []
+    with isolated_schema(dsn) as schema_dsn:
+        if pooled:
+            from psycopg_pool import ConnectionPool
 
-            def drain():
-                local = []
+            connections = ConnectionPool(
+                schema_dsn, min_size=workers, max_size=workers, open=False
+            )
+        else:
+            connections = nullcontext()
+        with connections as pool:
+            if pool is not None:
+                pool.wait()
+            store = Store(
+                schema_dsn, connection=pool.connection if pool is not None else None
+            )
+            store.migrate()
+            queue = "benchmark"
+            run_ids = [
+                store.start(f"review-{i}", "review", queue, {"i": i})
+                for i in range(workflows)
+            ]
+
+            def drain() -> list[float]:
+                latencies = []
                 while True:
-                    t = perf_counter()
+                    started = perf_counter()
                     if not work_once(
                         store,
                         queue,
@@ -85,29 +122,30 @@ def bench_engine(dsn: str, workflows=20, workers=(1, 4)) -> list[dict]:
                         handlers,
                         lease_for=timedelta(seconds=30),
                     ):
-                        break
-                    local.append(perf_counter() - t)
-                latencies.extend(local)
+                        return latencies
+                    latencies.append(perf_counter() - started)
 
-            start = perf_counter()
-            with ThreadPoolExecutor(n) as pool:
-                for f in [pool.submit(drain) for _ in range(n)]:
-                    f.result()
-            elapsed = perf_counter() - start
-            latencies.sort()
-            rows.append(
-                {
-                    "workers": n,
-                    "workflows": workflows,
-                    "tasks": len(latencies),
-                    "workflows_per_s": round(workflows / elapsed, 1),
-                    "task_p50_ms": round(latencies[len(latencies) // 2] * 1e3, 2),
-                    "task_p95_ms": round(
-                        latencies[int(len(latencies) * 0.95)] * 1e3, 2
-                    ),
-                }
-            )
-    return rows
+            with ThreadPoolExecutor(workers) as executor:
+                started = perf_counter()
+                samples = [executor.submit(drain) for _ in range(workers)]
+                latencies = sorted(
+                    sample for task in samples for sample in task.result()
+                )
+                elapsed = perf_counter() - started
+            if len(latencies) != workflows * 5 or any(
+                store.history(run_id)[-1].kind != "completed" for run_id in run_ids
+            ):
+                raise RuntimeError("Benchmark did not complete its full workload")
+
+    return {
+        "workers": workers,
+        "workflows": workflows,
+        "tasks": len(latencies),
+        "elapsed_seconds": round(elapsed, 6),
+        "workflows_per_s": round(workflows / elapsed, 3),
+        "task_p50_ms": round(statistics.median(latencies) * 1e3, 3),
+        "task_p95_ms": round(latencies[ceil(len(latencies) * 0.95) - 1] * 1e3, 3),
+    }
 
 
 def main() -> None:
@@ -116,7 +154,35 @@ def main() -> None:
     parser.add_argument("--workers", type=int, nargs="+", default=[1, 4])
     parser.add_argument("--replay-sizes", type=int, nargs="+", default=[10, 100, 1000])
     parser.add_argument("--replay-repeats", type=int, default=20)
+    parser.add_argument(
+        "--compare-pool",
+        action="store_true",
+        help="requires the benchmark dependency group",
+    )
+    parser.add_argument(
+        "--trials",
+        type=int,
+        default=4,
+        help="paired trials per worker count in pool mode",
+    )
     args = parser.parse_args()
+    if (
+        min(
+            args.workflows,
+            args.trials,
+            args.replay_repeats,
+            *args.workers,
+            *args.replay_sizes,
+        )
+        < 1
+    ):
+        parser.error("Workflow, worker, trial and replay counts must be positive")
+    pool_version = None
+    if args.compare_pool:
+        try:
+            pool_version = version("psycopg-pool")
+        except PackageNotFoundError:
+            parser.error("Run with uv run --group benchmark to install psycopg-pool")
     dsn = os.environ.get("LOOM_DSN")
     if not dsn:
         parser.error("Set LOOM_DSN to a PostgreSQL database")
@@ -131,9 +197,16 @@ def main() -> None:
                     "psycopg": psycopg.__version__,
                     "postgresql": server,
                     "os": platform.platform(),
+                    "psycopg_pool": pool_version,
                 },
                 "replay": bench_replay(tuple(args.replay_sizes), args.replay_repeats),
-                "engine": bench_engine(dsn, args.workflows, tuple(args.workers)),
+                "engine": (
+                    compare_connections(
+                        dsn, args.workflows, tuple(args.workers), args.trials
+                    )
+                    if args.compare_pool
+                    else bench_engine(dsn, args.workflows, tuple(args.workers))
+                ),
             },
             indent=2,
         )
