@@ -7,6 +7,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17
@@ -19,13 +20,21 @@ jobs:
     env:
       LOOM_TEST_DSN: postgresql://postgres@127.0.0.1:5432/postgres
       LOOM_DSN: postgresql://postgres@127.0.0.1:5432/postgres
+      LOOM_SIM_DEADLINE_S: "240"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --locked
       - run: uv run ruff check .
-      - run: uv run pytest
+      - name: Full test suite (PostgreSQL, worker restarts, timers, signals)
+        shell: bash
+        run: |
+          uv run pytest -q -rs | tee pytest.log
+          # Skips mean PostgreSQL tests silently did not run.
+          ! grep -Eq "[0-9]+ skipped" pytest.log
       - name: Smoke the crash-recovery demo
         run: uv run python -m loom.recovery_demo
       - name: Smoke a seeded process-crash scenario
         run: uv run python -m loom.simulation --seed 1 --mode process --workflows 4
+      - name: Benchmark smoke
+        run: uv run python -m loom.benchmark --workflows 5 --workers 1 2 --replay-sizes 10 100 --replay-repeats 3

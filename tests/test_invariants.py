@@ -7,41 +7,72 @@ def ev(*items):
     return [SimpleNamespace(sequence=i, kind=k, payload=p) for i, (k, p) in enumerate(items, 1)]
 
 
-def rules(events, **kw):
-    return {v.rule for v in check_history(events, **kw)}
+def rules(*items, **kw):
+    return {v.rule for v in check_history(ev(*items), **kw)}
 
 
-S = ("started", {})
+S = ("started", None)
 SCHED = ("activity_scheduled", {"step_id": "a", "name": "n", "arguments": 1})
 DONE = ("activity_completed", {"step_id": "a", "result": 1})
+T = ("timer_scheduled", {"timer_id": "t", "seconds": 5})
+FIRED = ("timer_fired", {"timer_id": "t"})
+WAIT = ("signal_wait_scheduled", {"wait_id": "w", "name": "go"})
+SIG = ("signal_received", {"signal_id": "s1", "name": "go", "payload": 1})
+USE = ("signal_consumed", {"wait_id": "w", "signal_id": "s1", "name": "go", "payload": 1})
+
+
+def retry(n):
+    return ("activity_retry_scheduled", {"step_id": "a", "reason": "x", "retryable": True, "attempts": n})
 
 
 def test_valid_histories():
-    assert not check_history(ev(S))
-    assert not check_history(ev(S, SCHED, DONE, ("completed", 1)))
-
-
-def test_retry_then_failure_is_valid():
-    r = lambda n: ("activity_retry_scheduled", {"step_id": "a", "reason": "x", "retryable": True, "attempts": n})  # noqa: E731
+    assert not rules(S)
+    assert not rules(S, SCHED, DONE, ("completed", 1))
+    assert not rules(S, T)  # blocked on a timer
+    assert not rules(S, WAIT)  # blocked on a signal wait
+    assert not rules(S, T, SIG, FIRED, WAIT, USE, ("completed", 1))
+    assert not rules(S, SIG, T, FIRED, USE, ("completed", 1))  # early signal, no recorded wait
+    assert not rules(S, SCHED, SIG, DONE, WAIT, USE, ("replay_error", {"message": "m"}))
     failed = ("failed", {"step_id": "a", "reason": "x", "retryable": True, "attempts": 3})
-    assert not check_history(ev(S, SCHED, r(1), r(2), failed))
-    assert "retryable-failure-exhausted" in rules(ev(S, SCHED, r(1), ("failed", {"step_id": "a", "retryable": True, "attempts": 2})))
+    assert not rules(S, SCHED, retry(1), retry(2), failed)
+
+
+def test_activity_violations():
+    failed = ("failed", {"step_id": "a", "retryable": True, "attempts": 2})
+    assert "retryable-failure-exhausted" in rules(S, SCHED, retry(1), failed)
+    assert "matches-open-activity" in rules(S, DONE)
+    assert "one-open-blocker" in rules(S, SCHED, SCHED)
+    assert "complete-without-open-blocker" in rules(S, SCHED, ("completed", 1))
+    assert "retry-budget" in rules(S, SCHED, retry(3))
 
 
 def test_structural_violations():
-    assert "contiguous-sequence" in rules([SimpleNamespace(sequence=2, kind="started", payload={})])
-    assert "nothing-after-terminal" in rules(ev(S, SCHED, DONE, ("completed", 1), SCHED))
-    assert "complete-without-open-activity" in rules(ev(S, SCHED, ("completed", 1)))
-    assert "matches-open-activity" in rules(ev(S, DONE))
-    assert "one-open-activity" in rules(ev(S, SCHED, SCHED))
-    assert "known-kind" in rules(ev(S, ("mystery", {})))
-    assert not rules(ev(S, ("mystery", {})), allow_unknown=True)
+    assert "contiguous-sequence" in {
+        v.rule for v in check_history([SimpleNamespace(sequence=2, kind="started", payload=None)])
+    }
+    assert "nothing-after-terminal" in rules(S, ("completed", 1), SIG)
+    assert "nothing-after-terminal" in rules(S, ("replay_error", {"message": "m"}), T)
+    assert "known-kind" in rules(S, ("mystery", {}))
+    assert not rules(S, ("mystery", {}), allow_unknown=True)
 
 
-def test_timer_and_signal_events():
-    t = lambda k, i="t1": (k, {"timer_id": i})  # noqa: E731
-    assert not check_history(ev(S, t("timer_started"), ("signal_received", {"name": "go"}), t("timer_fired"), ("completed", 1)))
-    assert "timer-open" in rules(ev(S, t("timer_started"), t("timer_fired"), t("timer_cancelled")))
-    assert "timer-open" in rules(ev(S, t("timer_fired")))
-    assert "unique-timer-id" in rules(ev(S, t("timer_started"), t("timer_started")))
-    assert "signal-name" in rules(ev(S, ("signal_received", {})))
+def test_timer_violations():
+    assert "timer-reference" in rules(S, FIRED)
+    assert "timer-reference" in rules(S, T, FIRED, FIRED)
+    assert "unique-timer-id" in rules(S, T, FIRED, T)
+    assert "one-open-blocker" in rules(S, T, WAIT)
+    assert "complete-without-open-blocker" in rules(S, T, ("completed", 1))
+    assert "timer-seconds" in rules(S, ("timer_scheduled", {"timer_id": "t", "seconds": -1}))
+
+
+def test_signal_violations():
+    assert "unique-signal-id" in rules(S, SIG, SIG)
+    assert "signal-shape" in rules(S, ("signal_received", {"name": "go"}))
+    assert "signal-reference" in rules(S, WAIT, USE)  # consumed before received
+    assert "signal-consumed-once" in rules(S, SIG, WAIT, USE, ("signal_consumed", {**USE[1], "wait_id": "w2"}))
+    assert "consume-matches-wait" in rules(S, SIG, WAIT, ("signal_consumed", {**USE[1], "wait_id": "other"}))
+    assert "consume-matches-signal" in rules(S, SIG, WAIT, ("signal_consumed", {**USE[1], "payload": 2}))
+    assert "unique-wait-id" in rules(S, WAIT, SIG, USE, WAIT)
+    second = ("signal_received", {"signal_id": "s2", "name": "go", "payload": 2})
+    skipped = ("signal_consumed", {"wait_id": "w", "signal_id": "s2", "name": "go", "payload": 2})
+    assert "signal-order" in rules(S, SIG, second, WAIT, skipped)

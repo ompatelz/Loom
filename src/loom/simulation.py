@@ -31,6 +31,8 @@ from loom.worker import ActivityError, work_once
 CRASH_EXIT_CODE = 77
 FAULTS = ("ok", "ok", "crash_before_effect", "crash_after_effect", "retryable", "fatal")
 LEASE = timedelta(seconds=1)
+# Generous, overridable ceiling so slow CI runners fail on bugs, not on timing.
+DEADLINE_S = float(os.environ.get("LOOM_SIM_DEADLINE_S", "180"))
 
 
 class SimulatedCrash(Exception):
@@ -82,7 +84,7 @@ def _all_done(store: Store, queue: str) -> bool:
         ).fetchone()[0] is True
 
 
-def worker_loop(store, queue, seed, workflows, crash, deadline_s=60):
+def worker_loop(store, queue, seed, workflows, crash, deadline_s=None):
     """Process tasks until every run on the queue is terminal. `crash` ends the worker."""
     plan = make_plan(seed, workflows)
 
@@ -106,7 +108,7 @@ def worker_loop(store, queue, seed, workflows, crash, deadline_s=60):
         return {"ok": activity.step_id}
 
     handlers = {"generate_artifact": generate_or_review, "record_review": generate_or_review}
-    end = monotonic() + deadline_s
+    end = monotonic() + (deadline_s or DEADLINE_S)
     while monotonic() < end:
         try:
             worked = work_once(store, queue, {"review": review}, handlers, lease_for=LEASE)
@@ -138,7 +140,7 @@ def run_scenario(base_dsn: str, seed: int, mode: str, workflows: int = 6) -> dic
         plan = make_plan(seed, workflows)
         started, crashes = monotonic(), 0
         while not _all_done(store, queue):
-            if monotonic() - started > 90:
+            if monotonic() - started > DEADLINE_S:
                 raise TimeoutError("scenario did not finish")
             if mode == "simulated":
                 try:
@@ -149,7 +151,7 @@ def run_scenario(base_dsn: str, seed: int, mode: str, workflows: int = 6) -> dic
                 child = subprocess.run(
                     [sys.executable, "-m", "loom.simulation", "--child", queue,
                      "--seed", str(seed), "--workflows", str(workflows)],
-                    env={**os.environ, "LOOM_DSN": dsn}, capture_output=True, text=True, timeout=90,
+                    env={**os.environ, "LOOM_DSN": dsn}, capture_output=True, text=True, timeout=DEADLINE_S,
                 )
                 if child.returncode == CRASH_EXIT_CODE:
                     crashes += 1

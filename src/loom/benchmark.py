@@ -5,12 +5,17 @@
 Numbers depend on the machine and database; they are not portable claims.
 """
 
+import argparse
 import json
 import os
+import platform
 import statistics
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from time import perf_counter
+
+import psycopg
 
 from loom.demo import review
 from loom.replay import Activity, ActivityCompleted, ActivityScheduled, replay
@@ -82,10 +87,25 @@ def bench_engine(dsn: str, workflows=20, workers=(1, 4)) -> list[dict]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workflows", type=int, default=20)
+    parser.add_argument("--workers", type=int, nargs="+", default=[1, 4])
+    parser.add_argument("--replay-sizes", type=int, nargs="+", default=[10, 100, 1000])
+    parser.add_argument("--replay-repeats", type=int, default=20)
+    args = parser.parse_args()
     dsn = os.environ.get("LOOM_DSN")
     if not dsn:
-        raise SystemExit("Set LOOM_DSN to a PostgreSQL database")
-    print(json.dumps({"replay": bench_replay(), "engine": bench_engine(dsn)}, indent=2))
+        parser.error("Set LOOM_DSN to a PostgreSQL database")
+    with psycopg.connect(dsn) as conn:
+        server = conn.execute("SHOW server_version").fetchone()[0]
+    print(json.dumps({
+        "settings": vars(args) | {
+            "python": sys.version.split()[0], "psycopg": psycopg.__version__,
+            "postgresql": server, "os": platform.platform(),
+        },
+        "replay": bench_replay(tuple(args.replay_sizes), args.replay_repeats),
+        "engine": bench_engine(dsn, args.workflows, tuple(args.workers)),
+    }, indent=2))
 
 
 if __name__ == "__main__":
