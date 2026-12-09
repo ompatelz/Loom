@@ -1,5 +1,6 @@
 import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_api import FakeStore
@@ -42,3 +43,30 @@ def test_cli_rejects_invalid_json(run):
     with pytest.raises(SystemExit) as exit_info:
         run("start", "w1", "review", "--input", "{")
     assert exit_info.value.code == 2
+
+
+def test_cli_handles_non_json_http_failure(capsys):
+    transport = httpx.MockTransport(
+        lambda r: httpx.Response(502, text="<html>bad</html>")
+    )
+    code = main(
+        ["describe", "x"], httpx.Client(base_url="http://t", transport=transport)
+    )
+    err = json.loads(capsys.readouterr().err)
+    assert (code, err["error"], err["body"]) == (1, "HTTP 502", "<html>bad</html>")
+
+
+def test_cli_closes_only_clients_it_owns(monkeypatch, capsys):
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, json={}))
+    injected = httpx.Client(base_url="http://t", transport=transport)
+    main(["describe", "x"], injected)
+    assert not injected.is_closed
+    created = []
+    real = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: created.append(real(transport=transport, **kw)) or created[-1],
+    )
+    main(["describe", "x"])
+    assert created[0].is_closed

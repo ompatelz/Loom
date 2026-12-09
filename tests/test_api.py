@@ -121,3 +121,39 @@ def test_approval_signal(client, store):
         f"/runs/{run_id}/signals/approval", json={"signal_id": "dup"}
     )
     assert conflict.status_code == 409
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**START, "workflow_id": ""},
+        {**START, "workflow_type": "  "},
+        {**START, "queue": ""},
+        {**START, "workflow_id": 5},
+    ],
+)
+def test_start_rejects_bad_identifiers(client, body):
+    assert client.post("/runs", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", '{"x": [NaN]}'])
+def test_non_finite_json_is_422_not_500(client, bad):
+    start = client.post(
+        "/runs",
+        content=f'{{"workflow_id":"w","workflow_type":"t","input":{bad}}}',
+        headers={"content-type": "application/json"},
+    )
+    assert start.status_code == 422
+    run_id = client.post("/runs", json=START).json()["run_id"]
+    signal = client.post(
+        f"/runs/{run_id}/signals/approval",
+        content=f'{{"signal_id":"s","payload":{bad}}}',
+        headers={"content-type": "application/json"},
+    )
+    assert signal.status_code == 422
+
+
+def test_signal_rejects_empty_id(client):
+    run_id = client.post("/runs", json=START).json()["run_id"]
+    body = {"signal_id": ""}
+    assert client.post(f"/runs/{run_id}/signals/approval", json=body).status_code == 422

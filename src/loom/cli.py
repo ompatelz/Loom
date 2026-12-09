@@ -73,14 +73,22 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
         parser.error(f"Invalid JSON: {error}")
 
     method, path, body = request
+    owned = client is None
     http = client or httpx.Client(base_url=args.url)
     try:
         response = http.request(method, path, json=body)
     except httpx.HTTPError as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 2
+    finally:
+        if owned:
+            http.close()
+    try:
+        data = response.json()
+    except ValueError:
+        data = {"error": f"HTTP {response.status_code}", "body": response.text[:500]}
     stream = sys.stdout if response.is_success else sys.stderr
-    print(json.dumps(response.json(), sort_keys=True), file=stream)
+    print(json.dumps(data, sort_keys=True), file=stream)
     return 0 if response.is_success else 1
 
 

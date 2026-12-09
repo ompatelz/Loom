@@ -1,11 +1,14 @@
 """Trusted-local HTTP API for starting, inspecting and signalling runs."""
 
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 
+from loom.replay import canonical_json
 from loom.store import Conflict, RecordedEvent, Store
 
 # Reconcile these tables with the store/replay owner's event kinds.
@@ -24,16 +27,31 @@ WAITS = {
 RESOLVED = {"activity_completed", "timer_fired", "signal_received"}
 
 
+Identifier = Annotated[str, Field(pattern=r"\S")]
+
+
+def json_value(value: Any) -> Any:
+    try:
+        canonical_json(value)  # rejects NaN/Infinity and non-JSON types
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Not a finite JSON value: {error}") from error
+    return value
+
+
 class StartRequest(BaseModel):
-    workflow_id: str
-    workflow_type: str
-    queue: str = "default"
+    workflow_id: Identifier
+    workflow_type: Identifier
+    queue: Identifier = "default"
     input: Any = None
+
+    _check_input = field_validator("input")(json_value)
 
 
 class SignalRequest(BaseModel):
-    signal_id: str
+    signal_id: Identifier
     payload: Any = None
+
+    _check_payload = field_validator("payload")(json_value)
 
 
 def describe(run_id: UUID, history: list[RecordedEvent]) -> dict[str, Any]:
@@ -61,6 +79,15 @@ def describe(run_id: UUID, history: list[RecordedEvent]) -> dict[str, Any]:
 
 def create_app(store: Store) -> FastAPI:
     app = FastAPI(title="Loom", version="0.1.0")
+
+    @app.exception_handler(RequestValidationError)
+    def invalid(_: Request, error: RequestValidationError) -> JSONResponse:
+        # Drop "input"/"ctx": echoing a rejected NaN back is itself unserializable.
+        detail = [
+            {"loc": e["loc"], "msg": e["msg"], "type": e["type"]}
+            for e in error.errors()
+        ]
+        return JSONResponse({"detail": detail}, status_code=422)
 
     def events(run_id: UUID) -> list[RecordedEvent]:
         history = store.history(run_id)
