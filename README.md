@@ -2,7 +2,7 @@
 
 **A Python workflow engine designed to pick up after a worker crash.** The design stores workflow decisions in PostgreSQL and replays them to recover progress.
 
-**Status:** the in-memory replay milestone is implemented. PostgreSQL persistence and real-process crash recovery are upcoming milestones.
+**Status:** the replay core and PostgreSQL persistence milestones are implemented. The next milestone is worker crash recovery with bounded retries and an idempotent effect store.
 
 ## Run the replay milestone
 
@@ -18,6 +18,20 @@ uv run --locked ruff format --check src tests
 
 The demo replays a two-activity review workflow from five prefixes of the same in-memory history. The decisions progress through schedule, wait, schedule, wait, and completion. The second activity receives the first activity's recorded result. The tests also cover a changed workflow command, invalid event order, and replay input isolation.
 
+## Run with PostgreSQL
+
+Use a disposable PostgreSQL database. The demo creates its tables and prints the committed history for a fresh run. Replace the local database connection string as needed.
+
+```powershell
+docker run --rm -d --name loom-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=loom_dev -e POSTGRES_DB=loom postgres:17-alpine
+$env:LOOM_DSN = 'postgresql://postgres:loom_dev@127.0.0.1:5432/loom'
+uv run --locked python -m loom.postgres_demo
+$env:LOOM_TEST_DSN = $env:LOOM_DSN
+uv run --locked pytest -q
+```
+
+Wait for `docker exec loom-postgres pg_isready` to report that PostgreSQL is accepting connections before running the demo. The integration tests use isolated schemas and skip when `LOOM_TEST_DSN` is unset.
+
 ## Start here
 
 1. [Project context](docs/PROJECT_CONTEXT.md) explains the problem, architecture, chosen scope, and build milestones.
@@ -26,4 +40,4 @@ The demo replays a two-activity review workflow from five prefixes of the same i
 4. [Portfolio and demo plan](docs/PORTFOLIO.md) maps the live demo, evidence, and future résumé bullets.
 5. [Agent context](AGENTS.md) gives future sessions the reading order, current state, and implementation rules.
 
-The first learning exercise is to trace what happens when a worker writes a result and dies before it can report success. The next engineering milestone is the PostgreSQL event store and fenced task claims.
+The first learning exercise is to trace what happens when a worker writes a result and dies before it can report success.

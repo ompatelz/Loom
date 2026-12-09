@@ -11,7 +11,7 @@ Work within the Loom project folder. The enclosing Orca Home directory is shared
 
 ## Current handoff
 
-Milestone 1 implements sequential activity replay, an in-memory demo, and pytest checks. FastAPI, Psycopg 3, PostgreSQL persistence, and crash recovery are still planned. The next slice is the event store, atomic workflow start, and fenced task claims. Python 3.12 resolves via `py -V:Astral/CPython3.12.9` in PowerShell. Docker Compose responds, but the last daemon check failed. Recheck when starting database work.
+Milestones 1 and 2 implement sequential replay, the PostgreSQL event store, atomic workflow starts and task completions, and fenced task leases. Integration tests run against PostgreSQL with `LOOM_TEST_DSN`. The next slice adds worker processes, bounded activity retries, and a crash demo with a durable effect receipt. Python 3.12 resolves via `py -V:Astral/CPython3.12.9` in PowerShell.
 
 ## How to work
 

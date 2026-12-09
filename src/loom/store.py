@@ -1,0 +1,235 @@
+"""PostgreSQL storage for sequential workflow runs and fenced task leases."""
+
+from dataclasses import dataclass
+from datetime import timedelta
+from importlib.resources import files
+from uuid import UUID, uuid4
+
+import psycopg
+from psycopg.types.json import Json
+
+from loom.replay import (
+    ActivityCompleted,
+    Completed,
+    JSONValue,
+    Schedule,
+    canonical_json,
+)
+
+type TaskResult = Schedule | ActivityCompleted | Completed
+
+
+class Conflict(ValueError):
+    """A request conflicts with previously recorded state."""
+
+
+class StaleLease(Conflict):
+    """The worker no longer owns the requested task attempt."""
+
+
+@dataclass(frozen=True, slots=True)
+class Lease:
+    task_id: int
+    run_id: UUID
+    kind: str
+    source_sequence: int
+    attempt: int
+    token: UUID
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedEvent:
+    sequence: int
+    kind: str
+    payload: JSONValue
+
+
+class Store:
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+
+    def migrate(self) -> None:
+        migration = (
+            files("loom")
+            .joinpath("migrations", "001_persistence.sql")
+            .read_text("utf-8")
+        )
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(637320001)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS loom_migrations (version integer PRIMARY KEY)"
+            )
+            applied = conn.execute(
+                "SELECT 1 FROM loom_migrations WHERE version = 1"
+            ).fetchone()
+            if applied is None:
+                conn.execute(migration)
+                conn.execute("INSERT INTO loom_migrations (version) VALUES (1)")
+
+    def start(
+        self, workflow_id: str, workflow_type: str, queue: str, input: JSONValue
+    ) -> UUID:
+        """Create a run and its first decision atomically, or return the existing ID."""
+        encoded = canonical_json(input)
+        with psycopg.connect(self.dsn) as conn:
+            created = conn.execute(
+                """
+                INSERT INTO workflow_runs (id, workflow_id, workflow_type, queue, input)
+                VALUES (%s, %s, %s, %s, %s::json)
+                ON CONFLICT (workflow_id) DO NOTHING RETURNING id
+                """,
+                (uuid4(), workflow_id, workflow_type, queue, encoded),
+            ).fetchone()
+            if created is None:
+                existing = conn.execute(
+                    "SELECT id, workflow_type, queue, input FROM workflow_runs WHERE workflow_id = %s",
+                    (workflow_id,),
+                ).fetchone()
+                run_id, saved_type, saved_queue, saved_input = existing
+                if (saved_type, saved_queue, canonical_json(saved_input)) != (
+                    workflow_type,
+                    queue,
+                    encoded,
+                ):
+                    raise Conflict(
+                        f"Workflow ID {workflow_id!r} already has different start parameters"
+                    )
+                return run_id
+
+            (run_id,) = created
+            conn.execute(
+                "INSERT INTO workflow_events (run_id, sequence, kind, payload) VALUES (%s, 1, 'started', %s)",
+                (run_id, Json(input, dumps=canonical_json)),
+            )
+            conn.execute(
+                """
+                INSERT INTO workflow_tasks (run_id, source_sequence, queue, kind)
+                VALUES (%s, 1, %s, 'decision')
+                """,
+                (run_id, queue),
+            )
+            return run_id
+
+    def history(self, run_id: UUID) -> list[RecordedEvent]:
+        with psycopg.connect(self.dsn) as conn:
+            rows = conn.execute(
+                "SELECT sequence, kind, payload FROM workflow_events WHERE run_id = %s ORDER BY sequence",
+                (run_id,),
+            ).fetchall()
+        return [RecordedEvent(*row) for row in rows]
+
+    def claim(self, queue: str, lease_for: timedelta) -> Lease | None:
+        if lease_for <= timedelta(0):
+            raise ValueError("Lease duration must be positive")
+        with psycopg.connect(self.dsn) as conn:
+            row = conn.execute(
+                """
+                UPDATE workflow_tasks
+                SET lease_token = %s, claimable_at = clock_timestamp() + %s, attempt = attempt + 1
+                WHERE id = (
+                    SELECT id FROM workflow_tasks
+                    WHERE queue = %s AND completion_sequence IS NULL
+                      AND claimable_at <= statement_timestamp()
+                    ORDER BY claimable_at, id
+                    LIMIT 1 FOR UPDATE SKIP LOCKED
+                )
+                RETURNING id, run_id, kind, source_sequence, attempt, lease_token
+                """,
+                (uuid4(), lease_for, queue),
+            ).fetchone()
+        return Lease(*row) if row else None
+
+    def complete(self, lease: Lease, expected_version: int, result: TaskResult) -> int:
+        """Commit the next event and any follow-up task. Return its history sequence."""
+        match result:
+            case Schedule(activity):
+                kind = "activity_scheduled"
+                payload = {
+                    "step_id": activity.step_id,
+                    "name": activity.name,
+                    "arguments": activity.arguments,
+                }
+                task_kind, next_task = "decision", "activity"
+            case ActivityCompleted(step_id, output):
+                kind = "activity_completed"
+                payload = {"step_id": step_id, "result": output}
+                task_kind, next_task = "activity", "decision"
+            case Completed(output):
+                kind = "completed"
+                payload = output
+                task_kind, next_task = "decision", None
+            case _:
+                raise TypeError(
+                    "Expected a scheduling, activity result, or terminal decision"
+                )
+
+        request = canonical_json(
+            {"version": expected_version, "kind": kind, "payload": payload}
+        )
+        with psycopg.connect(self.dsn) as conn:
+            run = conn.execute(
+                "SELECT version, completed, queue FROM workflow_runs WHERE id = %s FOR UPDATE",
+                (lease.run_id,),
+            ).fetchone()
+            task = conn.execute(
+                """
+                SELECT t.lease_token, t.kind, t.claimable_at, t.completion_sequence,
+                       t.completion_request, e.payload
+                FROM workflow_tasks t JOIN workflow_events e
+                  ON (e.run_id, e.sequence) = (t.run_id, t.source_sequence)
+                WHERE t.id = %s AND t.run_id = %s
+                FOR UPDATE OF t
+                """,
+                (lease.task_id, lease.run_id),
+            ).fetchone()
+            if task is None or task[0] is None or task[0] != lease.token:
+                raise StaleLease(f"Task {lease.task_id} is owned by another attempt")
+
+            _, saved_kind, expires, prior_sequence, prior_request, source = task
+            if prior_sequence is not None:
+                if request != prior_request:
+                    raise Conflict(
+                        f"Task {lease.task_id} already accepted a different completion"
+                    )
+                return prior_sequence
+
+            (now,) = conn.execute("SELECT clock_timestamp()").fetchone()
+            if expires <= now:
+                raise StaleLease(f"Task {lease.task_id} lease expired")
+            version, completed, queue = run
+            if completed or version != expected_version:
+                raise Conflict(
+                    f"Expected open run at version {expected_version}, found version {version}"
+                )
+            if saved_kind != task_kind:
+                raise Conflict(
+                    f"Cannot complete a {saved_kind} task with a {task_kind} result"
+                )
+            if (
+                isinstance(result, ActivityCompleted)
+                and result.step_id != source["step_id"]
+            ):
+                raise Conflict("Activity result does not match the scheduled step")
+
+            sequence = version + 1
+            conn.execute(
+                "INSERT INTO workflow_events (run_id, sequence, kind, payload) VALUES (%s, %s, %s, %s)",
+                (lease.run_id, sequence, kind, Json(payload, dumps=canonical_json)),
+            )
+            conn.execute(
+                "UPDATE workflow_tasks SET completion_sequence = %s, completion_request = %s WHERE id = %s",
+                (sequence, request, lease.task_id),
+            )
+            conn.execute(
+                "UPDATE workflow_runs SET version = %s, completed = %s WHERE id = %s",
+                (sequence, next_task is None, lease.run_id),
+            )
+            if next_task is not None:
+                conn.execute(
+                    """
+                    INSERT INTO workflow_tasks (run_id, source_sequence, queue, kind)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (lease.run_id, sequence, queue, next_task),
+                )
+            return sequence
