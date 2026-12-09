@@ -100,21 +100,41 @@ def scan_history(
                 retries = 0
             case "activity_completed" | "activity_retry_scheduled" | "failed":
                 if blocker != ("activity", step):
-                    fail(seq, "matches-open-activity", f"{kind} for {step!r}, open is {blocker}")
+                    fail(
+                        seq,
+                        "matches-open-activity",
+                        f"{kind} for {step!r}, open is {blocker}",
+                    )
                 attempts = p.get("attempts")
                 if kind == "activity_completed":
                     blocker = None
                 elif kind == "activity_retry_scheduled":
                     if not p.get("retryable"):
-                        fail(seq, "retry-is-retryable", "retry recorded for non-retryable failure")
+                        fail(
+                            seq,
+                            "retry-is-retryable",
+                            "retry recorded for non-retryable failure",
+                        )
                     if not retries + 1 <= attempts < max_attempts:
-                        fail(seq, "retry-budget", f"attempts={attempts} after {retries} retries")
+                        fail(
+                            seq,
+                            "retry-budget",
+                            f"attempts={attempts} after {retries} retries",
+                        )
                     retries += 1
                 else:
                     if not retries + 1 <= attempts <= max_attempts:
-                        fail(seq, "failure-attempts", f"attempts={attempts} after {retries} retries")
+                        fail(
+                            seq,
+                            "failure-attempts",
+                            f"attempts={attempts} after {retries} retries",
+                        )
                     if p.get("retryable") and attempts != max_attempts:
-                        fail(seq, "retryable-failure-exhausted", f"gave up at attempt {attempts}")
+                        fail(
+                            seq,
+                            "retryable-failure-exhausted",
+                            f"gave up at attempt {attempts}",
+                        )
                     blocker, terminal = None, kind
             case "timer_scheduled":
                 tid = p.get("timer_id")
@@ -129,14 +149,22 @@ def scan_history(
             case "timer_fired":
                 tid = p.get("timer_id")
                 if timers.get(tid) != "scheduled":
-                    fail(seq, "timer-reference", f"fired {tid!r} in state {timers.get(tid)!r}")
+                    fail(
+                        seq,
+                        "timer-reference",
+                        f"fired {tid!r} in state {timers.get(tid)!r}",
+                    )
                 else:
                     timers[tid] = "fired"
                 if blocker == ("timer", tid):
                     blocker = None
             case "signal_received":
                 sid = p.get("signal_id")
-                if not isinstance(sid, str) or not isinstance(p.get("name"), str) or "payload" not in p:
+                if (
+                    not isinstance(sid, str)
+                    or not isinstance(p.get("name"), str)
+                    or "payload" not in p
+                ):
                     fail(seq, "signal-shape", f"bad signal_received {payload!r}")
                 elif sid in received:
                     fail(seq, "unique-signal-id", f"{sid!r} received twice")
@@ -152,22 +180,36 @@ def scan_history(
             case "signal_consumed":
                 wid, sid = p.get("wait_id"), p.get("signal_id")
                 if blocker is not None and blocker[0] != "wait":
-                    fail(seq, "one-open-blocker", f"{blocker} is open at signal_consumed")
+                    fail(
+                        seq, "one-open-blocker", f"{blocker} is open at signal_consumed"
+                    )
                 elif blocker is not None and blocker[1] != wid:
-                    fail(seq, "consume-matches-wait", f"consumed {wid!r}, open wait is {blocker[1]!r}")
+                    fail(
+                        seq,
+                        "consume-matches-wait",
+                        f"consumed {wid!r}, open wait is {blocker[1]!r}",
+                    )
                 elif blocker is None:
                     # Early signal: consumed with no recorded wait, which must be new.
                     if wid in waits:
                         fail(seq, "unique-wait-id", f"{wid!r} already resolved")
                     waits.add(wid)
                 if sid not in received:
-                    fail(seq, "signal-reference", f"{sid!r} was never received before consumption")
+                    fail(
+                        seq,
+                        "signal-reference",
+                        f"{sid!r} was never received before consumption",
+                    )
                 elif sid not in pending:
                     fail(seq, "signal-consumed-once", f"{sid!r} consumed twice")
                 else:
                     name, body = received[sid]
                     if (p.get("name"), p.get("payload")) != (name, body):
-                        fail(seq, "consume-matches-signal", f"{sid!r} recorded as {(name, body)!r}")
+                        fail(
+                            seq,
+                            "consume-matches-signal",
+                            f"{sid!r} recorded as {(name, body)!r}",
+                        )
                     first = next(s for s in pending if received[s][0] == name)
                     if first != sid:
                         fail(seq, "signal-order", f"{first!r} arrived before {sid!r}")
@@ -175,7 +217,9 @@ def scan_history(
                 blocker = None
             case "completed":
                 if blocker is not None:
-                    fail(seq, "complete-without-open-blocker", f"{blocker} is still open")
+                    fail(
+                        seq, "complete-without-open-blocker", f"{blocker} is still open"
+                    )
                 terminal = kind
             case "replay_error":
                 if not isinstance(p.get("message"), str):
@@ -224,7 +268,10 @@ def check_run(conn: psycopg.Connection, run_id) -> list[Violation]:
     idle_ok = scan.blocker is not None and scan.blocker[0] in {"timer", "wait"}
     allowed = {0} if done else {0, 1} if idle_ok else {1}
     if open_tasks not in allowed:
-        fail("open-task-count", f"{open_tasks} open; blocker={scan.blocker}, terminal={scan.terminal}")
+        fail(
+            "open-task-count",
+            f"{open_tasks} open; blocker={scan.blocker}, terminal={scan.terminal}",
+        )
     if sorted(t[1] for t in tasks if t[1] is not None) != [
         e.sequence for e in events if e.kind not in EXTERNAL
     ]:
@@ -239,13 +286,21 @@ def check_run(conn: psycopg.Connection, run_id) -> list[Violation]:
         (run_id,),
     ).fetchall()
     for tid, sched, fired in timers:
-        if (e := by_seq.get(sched)) is None or e.kind != "timer_scheduled" or e.payload["timer_id"] != tid:
+        if (
+            (e := by_seq.get(sched)) is None
+            or e.kind != "timer_scheduled"
+            or e.payload["timer_id"] != tid
+        ):
             fail("timer-row-scheduled", f"{tid!r} -> sequence {sched}")
         if fired is not None and (
-            (e := by_seq.get(fired)) is None or e.kind != "timer_fired" or e.payload["timer_id"] != tid
+            (e := by_seq.get(fired)) is None
+            or e.kind != "timer_fired"
+            or e.payload["timer_id"] != tid
         ):
             fail("timer-row-fired", f"{tid!r} -> sequence {fired}")
-    scheduled = sorted(e.payload["timer_id"] for e in events if e.kind == "timer_scheduled")
+    scheduled = sorted(
+        e.payload["timer_id"] for e in events if e.kind == "timer_scheduled"
+    )
     fired_ids = sorted(e.payload["timer_id"] for e in events if e.kind == "timer_fired")
     if scheduled != sorted(t[0] for t in timers):
         fail("timer-rows", "timer rows differ from timer_scheduled events")
@@ -257,7 +312,11 @@ def check_run(conn: psycopg.Connection, run_id) -> list[Violation]:
         (run_id,),
     ).fetchall()
     for sid, name, seq, consumed in receipts:
-        if (e := by_seq.get(seq)) is None or e.kind != "signal_received" or e.payload["signal_id"] != sid:
+        if (
+            (e := by_seq.get(seq)) is None
+            or e.kind != "signal_received"
+            or e.payload["signal_id"] != sid
+        ):
             fail("signal-row-received", f"{sid!r} -> sequence {seq}")
         if consumed is not None and (
             (e := by_seq.get(consumed)) is None
@@ -265,12 +324,12 @@ def check_run(conn: psycopg.Connection, run_id) -> list[Violation]:
             or e.payload["signal_id"] != sid
         ):
             fail("signal-row-consumed", f"{sid!r} -> sequence {consumed}")
-    if sorted(e.payload["signal_id"] for e in events if e.kind == "signal_received") != sorted(
-        r[0] for r in receipts
-    ):
+    if sorted(
+        e.payload["signal_id"] for e in events if e.kind == "signal_received"
+    ) != sorted(r[0] for r in receipts):
         fail("signal-rows", "signal rows differ from signal_received events")
-    if sorted(e.payload["signal_id"] for e in events if e.kind == "signal_consumed") != sorted(
-        r[0] for r in receipts if r[3] is not None
-    ):
+    if sorted(
+        e.payload["signal_id"] for e in events if e.kind == "signal_consumed"
+    ) != sorted(r[0] for r in receipts if r[3] is not None):
         fail("signal-rows", "consumed signal rows differ from signal_consumed events")
     return bad

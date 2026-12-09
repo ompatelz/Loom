@@ -39,19 +39,31 @@ def bench_replay(sizes=(10, 100, 1000), repeats=20) -> list[dict]:
     for n in sizes:
         history = []
         for i in range(n):
-            history += [ActivityScheduled(Activity(f"s{i}", "noop", i)), ActivityCompleted(f"s{i}", i)]
+            history += [
+                ActivityScheduled(Activity(f"s{i}", "noop", i)),
+                ActivityCompleted(f"s{i}", i),
+            ]
         times = []
         for _ in range(repeats):
             t = perf_counter()
             replay(_chain(n), None, history)
             times.append(perf_counter() - t)
-        rows.append({"activities": n, "events": 2 * n, "median_ms": round(statistics.median(times) * 1e3, 3)})
+        rows.append(
+            {
+                "activities": n,
+                "events": 2 * n,
+                "median_ms": round(statistics.median(times) * 1e3, 3),
+            }
+        )
     return rows
 
 
 def bench_engine(dsn: str, workflows=20, workers=(1, 4)) -> list[dict]:
     """Drain `workflows` two-activity runs (5 tasks each) with N polling threads."""
-    handlers = {"generate_artifact": lambda *_: {"a": 1}, "record_review": lambda *_: {"r": 1}}
+    handlers = {
+        "generate_artifact": lambda *_: {"a": 1},
+        "record_review": lambda *_: {"r": 1},
+    }
     rows = []
     for n in workers:
         with isolated_schema(dsn) as schema_dsn:
@@ -66,7 +78,13 @@ def bench_engine(dsn: str, workflows=20, workers=(1, 4)) -> list[dict]:
                 local = []
                 while True:
                     t = perf_counter()
-                    if not work_once(store, queue, {"review": review}, handlers, lease_for=timedelta(seconds=30)):
+                    if not work_once(
+                        store,
+                        queue,
+                        {"review": review},
+                        handlers,
+                        lease_for=timedelta(seconds=30),
+                    ):
                         break
                     local.append(perf_counter() - t)
                 latencies.extend(local)
@@ -77,12 +95,18 @@ def bench_engine(dsn: str, workflows=20, workers=(1, 4)) -> list[dict]:
                     f.result()
             elapsed = perf_counter() - start
             latencies.sort()
-            rows.append({
-                "workers": n, "workflows": workflows, "tasks": len(latencies),
-                "workflows_per_s": round(workflows / elapsed, 1),
-                "task_p50_ms": round(latencies[len(latencies) // 2] * 1e3, 2),
-                "task_p95_ms": round(latencies[int(len(latencies) * 0.95)] * 1e3, 2),
-            })
+            rows.append(
+                {
+                    "workers": n,
+                    "workflows": workflows,
+                    "tasks": len(latencies),
+                    "workflows_per_s": round(workflows / elapsed, 1),
+                    "task_p50_ms": round(latencies[len(latencies) // 2] * 1e3, 2),
+                    "task_p95_ms": round(
+                        latencies[int(len(latencies) * 0.95)] * 1e3, 2
+                    ),
+                }
+            )
     return rows
 
 
@@ -98,14 +122,22 @@ def main() -> None:
         parser.error("Set LOOM_DSN to a PostgreSQL database")
     with psycopg.connect(dsn) as conn:
         server = conn.execute("SHOW server_version").fetchone()[0]
-    print(json.dumps({
-        "settings": vars(args) | {
-            "python": sys.version.split()[0], "psycopg": psycopg.__version__,
-            "postgresql": server, "os": platform.platform(),
-        },
-        "replay": bench_replay(tuple(args.replay_sizes), args.replay_repeats),
-        "engine": bench_engine(dsn, args.workflows, tuple(args.workers)),
-    }, indent=2))
+    print(
+        json.dumps(
+            {
+                "settings": vars(args)
+                | {
+                    "python": sys.version.split()[0],
+                    "psycopg": psycopg.__version__,
+                    "postgresql": server,
+                    "os": platform.platform(),
+                },
+                "replay": bench_replay(tuple(args.replay_sizes), args.replay_repeats),
+                "engine": bench_engine(dsn, args.workflows, tuple(args.workers)),
+            },
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

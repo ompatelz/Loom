@@ -79,6 +79,14 @@ uv run --locked loom history $run
 
 The worker runs only `approval_demo`. This demo is separate from the crash demo above: the crash demo (`python -m loom.recovery_demo`) starts its own worker processes and kills one on purpose, while `loom worker` is a single long-lived process you stop yourself.
 
+## Evidence and scope
+
+[docs/EVIDENCE.md](docs/EVIDENCE.md) lists what each check exercises, the commands to reproduce it, and the measurements, which come from one development machine.
+
+**v0.1 supports:** sequential workflows written as Python generators, deterministic replay against recorded history, PostgreSQL-backed events, tasks, and fenced leases, bounded activity retries with crash recovery, durable timers, approval signals with client-chosen idempotency IDs, and the trusted-local HTTP API and `loom` CLI described above. The crash demo (`python -m loom.recovery_demo`) shows one worker dying after a committed effect and a replacement completing the run with one recorded effect.
+
+**Limits:** one PostgreSQL server, no authentication, and a localhost-only API, so deploy it for trusted local use only. The only workflow the CLI worker runs is `approval_demo`, and the only signal the API accepts is `approval`. A bare `loom approve` sends `null`, which completes the run with `{"approved": null}`; pass `--payload true` for an approval. Parallel branches, cancellation, heartbeats, workflow versioning, a timeline UI, and companion-project integrations are beyond v0.1.
+
 ## Start here
 
 1. [Project context](docs/PROJECT_CONTEXT.md) explains the problem, architecture, chosen scope, and build milestones.
