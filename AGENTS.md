@@ -11,7 +11,7 @@ Work within the Loom project folder. The enclosing Orca Home directory is shared
 
 ## Current handoff
 
-Loom implements sequential replay, the PostgreSQL event store, fenced leases, and worker crash recovery with bounded activity attempts. Integration tests use `LOOM_TEST_DSN` and include the two-process demo. The next slice adds durable timers, approval signals, and the release checks. Python 3.12 resolves via `py -V:Astral/CPython3.12.9` in PowerShell.
+Loom implements sequential replay, the PostgreSQL event store, fenced leases, worker crash recovery with bounded activity attempts, durable timers and approval signals, and a trusted-local FastAPI server with a `loom` CLI (`serve`, `worker`, `start`, `describe`, `history`, `approve`) running the `approval_demo` workflow. Integration tests use `LOOM_TEST_DSN` and include the two-process crash demo and HTTP/CLI tests against the real store. The invariant checker, seeded simulation, benchmark tooling, and CI checks are in place (see `docs/EVIDENCE.md`); work beyond v0.1 is optional extensions. Python 3.12 resolves via `py -V:Astral/CPython3.12.9` in PowerShell.
 
 ## How to work
 

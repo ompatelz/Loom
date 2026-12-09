@@ -44,7 +44,9 @@ def make_plan(seed: int, workflows: int) -> list[dict[str, list[str]]]:
     rng = random.Random(seed)
     return [
         {
-            step: [rng.choice(FAULTS) for _ in range(rng.randint(0, MAX_ACTIVITY_ATTEMPTS))]
+            step: [
+                rng.choice(FAULTS) for _ in range(rng.randint(0, MAX_ACTIVITY_ATTEMPTS))
+            ]
             for step in ("generate", "review")
         }
         for _ in range(workflows)
@@ -61,7 +63,9 @@ def predict(plan: dict[str, list[str]]) -> str:
             fault = faults[attempt - 1] if attempt <= len(faults) else "ok"
             if fault == "ok":
                 break
-            if fault == "fatal" or (fault == "retryable" and attempt == MAX_ACTIVITY_ATTEMPTS):
+            if fault == "fatal" or (
+                fault == "retryable" and attempt == MAX_ACTIVITY_ATTEMPTS
+            ):
                 return "failed"
     return "completed"
 
@@ -74,14 +78,20 @@ def isolated_schema(base_dsn: str):
         try:
             yield make_conninfo(base_dsn, options=f"-csearch_path={schema}")
         finally:
-            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+            conn.execute(
+                sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
+            )
 
 
 def _all_done(store: Store, queue: str) -> bool:
     with psycopg.connect(store.dsn) as conn:
-        return conn.execute(
-            "SELECT bool_and(completed) FROM workflow_runs WHERE queue = %s", (queue,)
-        ).fetchone()[0] is True
+        return (
+            conn.execute(
+                "SELECT bool_and(completed) FROM workflow_runs WHERE queue = %s",
+                (queue,),
+            ).fetchone()[0]
+            is True
+        )
 
 
 def worker_loop(store, queue, seed, workflows, crash, deadline_s=None):
@@ -98,7 +108,9 @@ def worker_loop(store, queue, seed, workflows, crash, deadline_s=None):
             raise ActivityError("injected retryable failure")
         if fault == "fatal":
             raise ActivityError("injected fatal failure", retryable=False)
-        with psycopg.connect(store.dsn) as conn:  # idempotent effect keyed by (run, step)
+        with psycopg.connect(
+            store.dsn
+        ) as conn:  # idempotent effect keyed by (run, step)
             conn.execute(
                 "INSERT INTO sim_effects VALUES (%s, %s) ON CONFLICT DO NOTHING",
                 (lease.run_id, activity.step_id),
@@ -107,11 +119,16 @@ def worker_loop(store, queue, seed, workflows, crash, deadline_s=None):
             crash()
         return {"ok": activity.step_id}
 
-    handlers = {"generate_artifact": generate_or_review, "record_review": generate_or_review}
+    handlers = {
+        "generate_artifact": generate_or_review,
+        "record_review": generate_or_review,
+    }
     end = monotonic() + (deadline_s or DEADLINE_S)
     while monotonic() < end:
         try:
-            worked = work_once(store, queue, {"review": review}, handlers, lease_for=LEASE)
+            worked = work_once(
+                store, queue, {"review": review}, handlers, lease_for=LEASE
+            )
         except StaleLease:
             continue  # a slow worker lost its lease; the engine rejected the write
         if not worked:
@@ -134,9 +151,14 @@ def run_scenario(base_dsn: str, seed: int, mode: str, workflows: int = 6) -> dic
         store = Store(dsn)
         store.migrate()
         with psycopg.connect(dsn) as conn:
-            conn.execute("CREATE TABLE sim_effects (run_id uuid, step_id text, PRIMARY KEY (run_id, step_id))")
+            conn.execute(
+                "CREATE TABLE sim_effects (run_id uuid, step_id text, PRIMARY KEY (run_id, step_id))"
+            )
         queue = f"sim-{seed}-{mode}"
-        runs = [store.start(f"{queue}-{i}", "review", queue, {"i": i}) for i in range(workflows)]
+        runs = [
+            store.start(f"{queue}-{i}", "review", queue, {"i": i})
+            for i in range(workflows)
+        ]
         plan = make_plan(seed, workflows)
         started, crashes = monotonic(), 0
         while not _all_done(store, queue):
@@ -149,9 +171,21 @@ def run_scenario(base_dsn: str, seed: int, mode: str, workflows: int = 6) -> dic
                     crashes += 1
             else:
                 child = subprocess.run(
-                    [sys.executable, "-m", "loom.simulation", "--child", queue,
-                     "--seed", str(seed), "--workflows", str(workflows)],
-                    env={**os.environ, "LOOM_DSN": dsn}, capture_output=True, text=True, timeout=DEADLINE_S,
+                    [
+                        sys.executable,
+                        "-m",
+                        "loom.simulation",
+                        "--child",
+                        queue,
+                        "--seed",
+                        str(seed),
+                        "--workflows",
+                        str(workflows),
+                    ],
+                    env={**os.environ, "LOOM_DSN": dsn},
+                    capture_output=True,
+                    text=True,
+                    timeout=DEADLINE_S,
                 )
                 if child.returncode == CRASH_EXIT_CODE:
                     crashes += 1
@@ -163,17 +197,29 @@ def run_scenario(base_dsn: str, seed: int, mode: str, workflows: int = 6) -> dic
             for run, faults in zip(runs, plan, strict=True):
                 violations += [str(v) for v in check_run(conn, run)]
                 kind = conn.execute(
-                    "SELECT kind FROM workflow_events WHERE run_id = %s ORDER BY sequence DESC LIMIT 1", (run,)
+                    "SELECT kind FROM workflow_events WHERE run_id = %s ORDER BY sequence DESC LIMIT 1",
+                    (run,),
                 ).fetchone()[0]
                 if kind != predict(faults):
-                    mismatches.append({"run": str(run), "expected": predict(faults), "actual": kind})
+                    mismatches.append(
+                        {"run": str(run), "expected": predict(faults), "actual": kind}
+                    )
             (effects,) = conn.execute("SELECT count(*) FROM sim_effects").fetchone()
-            (over,) = conn.execute("SELECT count(*) FROM (SELECT 1 FROM sim_effects GROUP BY run_id, step_id HAVING count(*) > 1) x").fetchone()
+            (over,) = conn.execute(
+                "SELECT count(*) FROM (SELECT 1 FROM sim_effects GROUP BY run_id, step_id HAVING count(*) > 1) x"
+            ).fetchone()
         return {
-            "seed": seed, "mode": mode, "workflows": workflows, "worker_crashes": crashes,
-            "outcomes": {k: sum(predict(p) == k for p in plan) for k in ("completed", "failed")},
-            "effect_rows": effects, "duplicate_effects": over,
-            "invariant_violations": violations, "model_mismatches": mismatches,
+            "seed": seed,
+            "mode": mode,
+            "workflows": workflows,
+            "worker_crashes": crashes,
+            "outcomes": {
+                k: sum(predict(p) == k for p in plan) for k in ("completed", "failed")
+            },
+            "effect_rows": effects,
+            "duplicate_effects": over,
+            "invariant_violations": violations,
+            "model_mismatches": mismatches,
             "elapsed_s": round(elapsed, 2),
         }
 
@@ -193,7 +239,11 @@ def main() -> None:
         return
     result = run_scenario(dsn, args.seed, args.mode, args.workflows)
     print(json.dumps(result, indent=2))
-    if result["invariant_violations"] or result["model_mismatches"] or result["duplicate_effects"]:
+    if (
+        result["invariant_violations"]
+        or result["model_mismatches"]
+        or result["duplicate_effects"]
+    ):
         sys.exit(1)
 
 

@@ -37,11 +37,15 @@ def store():
             s.migrate()
             yield s
         finally:
-            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+            conn.execute(
+                sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
+            )
 
 
 def drain(store, workflows=None):
-    while work_once(store, "q", workflows or {"flow": flow}, {"act": lambda *_: 7}, lease_for=LEASE):
+    while work_once(
+        store, "q", workflows or {"flow": flow}, {"act": lambda *_: 7}, lease_for=LEASE
+    ):
         pass
 
 
@@ -52,7 +56,9 @@ def violations(store, run_id):
 
 def make_due(store):
     with psycopg.connect(store.dsn) as conn:
-        conn.execute("UPDATE workflow_timers SET due_at = clock_timestamp() - interval '1 second'")
+        conn.execute(
+            "UPDATE workflow_timers SET due_at = clock_timestamp() - interval '1 second'"
+        )
 
 
 def test_every_blocked_and_terminal_state_of_a_real_run_is_valid(store):
@@ -129,6 +135,10 @@ def test_duplicate_signal_consumption_in_a_real_history_is_detected(store):
     drain(store)
     history = store.history(run_id)
     consumed = next(e for e in history if e.kind == "signal_consumed")
-    dup = type(consumed)(history[-1].sequence + 1, "signal_consumed", {**consumed.payload, "wait_id": "again"})
+    dup = type(consumed)(
+        history[-1].sequence + 1,
+        "signal_consumed",
+        {**consumed.payload, "wait_id": "again"},
+    )
     found = {v.rule for v in check_history([*history, dup])}
     assert {"signal-consumed-once", "nothing-after-terminal"} <= found
