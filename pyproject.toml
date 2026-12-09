@@ -16,7 +16,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+dev = [
+    "httpx2>=2.18.1",
+    "pytest>=8,<10",
+    "ruff>=0.11,<1",
+]
 
 [project.scripts]
 loom = "loom.cli:main"

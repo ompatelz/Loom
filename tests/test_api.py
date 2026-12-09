@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from loom.api import create_app
+from loom.api import create_app, describe
 from loom.store import Conflict, RecordedEvent
 
 
@@ -26,6 +26,8 @@ class FakeStore:
         return self.runs.get(run_id, [])
 
     def signal(self, run_id, signal_id, name, payload):
+        if run_id not in self.runs:
+            raise LookupError(run_id)
         if signal_id == "dup":
             raise Conflict("signal ID reused with a different payload")
         self.signals.append((run_id, signal_id, name, payload))
@@ -53,6 +55,7 @@ def test_start_describe_and_history(client):
         "last_sequence": 1,
         "input": {"a": 1},
         "waiting_for": None,
+        "pending_signals": [],
         "outcome": None,
     }
     assert client.get(f"/runs/{run_id}/history").json()["events"] == [
@@ -60,36 +63,72 @@ def test_start_describe_and_history(client):
     ]
 
 
+def derive(*events):
+    history = [RecordedEvent(1, "started", {})]
+    history += [RecordedEvent(n, k, p) for n, (k, p) in enumerate(events, start=2)]
+    return describe(uuid4(), history)
+
+
 @pytest.mark.parametrize(
-    ("kind", "payload", "status", "waiting"),
+    ("events", "status", "waiting"),
     [
+        ([], "running", None),
         (
-            "activity_scheduled",
-            {"step_id": "s"},
+            [("activity_scheduled", {"step_id": "s"})],
             "waiting",
-            {"type": "activity", "step_id": "s"},
+            {"type": "activity", "id": "s"},
         ),
         (
-            "approval_requested",
-            {"name": "approval"},
-            "waiting",
-            {"type": "signal", "name": "approval"},
+            [
+                ("activity_scheduled", {"step_id": "s"}),
+                ("activity_completed", {"step_id": "s"}),
+            ],
+            "running",
+            None,
         ),
-        ("signal_received", {}, "running", None),
-        ("completed", "ok", "completed", None),
-        ("failed", {"reason": "x"}, "failed", None),
+        (
+            [("timer_scheduled", {"timer_id": "t", "seconds": 5})],
+            "waiting",
+            {"type": "timer", "id": "t", "seconds": 5},
+        ),
+        (
+            [
+                ("timer_scheduled", {"timer_id": "t", "seconds": 5}),
+                ("timer_fired", {"timer_id": "t"}),
+            ],
+            "running",
+            None,
+        ),
+        (
+            [("signal_wait_scheduled", {"wait_id": "w", "name": "approval"})],
+            "waiting",
+            {"type": "signal", "id": "w", "name": "approval"},
+        ),
+        ([("completed", "ok")], "completed", None),
+        ([("failed", {"reason": "x"})], "failed", None),
+        ([("replay_error", {"message": "m"})], "replay_error", None),
     ],
 )
-def test_status_derived_from_last_event(client, store, kind, payload, status, waiting):
-    run_id = client.post("/runs", json=START).json()["run_id"]
-    store.runs[UUID(run_id)].append(RecordedEvent(2, kind, payload))
-    body = client.get(f"/runs/{run_id}").json()
-    assert (body["status"], body["waiting_for"], body["last_sequence"]) == (
-        status,
-        waiting,
-        2,
+def test_status_derived_from_history(events, status, waiting):
+    body = derive(*events)
+    assert (body["status"], body["waiting_for"]) == (status, waiting)
+    terminal = status in ("completed", "failed", "replay_error")
+    assert (body["outcome"] is not None) == terminal
+
+
+def test_pending_signals_until_consumed():
+    received = (
+        "signal_received",
+        {"signal_id": "s1", "name": "approval", "payload": 1},
     )
-    assert body["outcome"] == (payload if status in ("completed", "failed") else None)
+    assert derive(received)["pending_signals"] == [
+        {"signal_id": "s1", "name": "approval"}
+    ]
+    consumed = (
+        "signal_consumed",
+        {"wait_id": "w", "signal_id": "s1", "name": "approval", "payload": 1},
+    )
+    assert derive(received, consumed)["pending_signals"] == []
 
 
 def test_missing_run_is_404_everywhere(client):

@@ -11,20 +11,19 @@ from pydantic import BaseModel, Field, field_validator
 from loom.replay import canonical_json
 from loom.store import Conflict, RecordedEvent, Store
 
-# Reconcile these tables with the store/replay owner's event kinds.
-TERMINAL = {
-    "completed": "completed",
-    "failed": "failed",
-    "cancelled": "cancelled",
-    "timed_out": "timed_out",
+TERMINAL = {"completed", "failed", "replay_error"}
+# Event kinds that open a wait, keyed by the ID the matching resolver carries.
+OPENS = {
+    "activity_scheduled": ("activity", "step_id"),
+    "activity_retry_scheduled": ("activity", "step_id"),
+    "timer_scheduled": ("timer", "timer_id"),
+    "signal_wait_scheduled": ("signal", "wait_id"),
 }
-WAITS = {
-    "activity_scheduled": "activity",
-    "activity_retry_scheduled": "activity",
-    "timer_scheduled": "timer",
-    "approval_requested": "signal",
+CLOSES = {
+    "activity_completed": ("activity", "step_id"),
+    "timer_fired": ("timer", "timer_id"),
+    "signal_consumed": ("signal", "wait_id"),
 }
-RESOLVED = {"activity_completed", "timer_fired", "signal_received"}
 
 
 Identifier = Annotated[str, Field(pattern=r"\S")]
@@ -56,24 +55,34 @@ class SignalRequest(BaseModel):
 
 def describe(run_id: UUID, history: list[RecordedEvent]) -> dict[str, Any]:
     """Derive a run summary from history alone."""
-    last = history[-1]
-    status, waiting_for, outcome = "running", None, None
-    if last.kind in TERMINAL:
-        status, outcome = TERMINAL[last.kind], last.payload
-    elif last.kind in WAITS:
-        status = "waiting"
-        waiting_for = {"type": WAITS[last.kind]}
-        if isinstance(last.payload, dict):
-            waiting_for |= {
-                k: last.payload[k] for k in ("step_id", "name") if k in last.payload
+    waits: dict[tuple[str, str], dict[str, Any]] = {}
+    unconsumed: dict[str, str] = {}
+    terminal = None
+    for event in history:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if event.kind in OPENS:
+            kind, key = OPENS[event.kind]
+            waits[kind, payload[key]] = {"type": kind, "id": payload[key]} | {
+                k: payload[k] for k in ("name", "seconds") if k in payload
             }
+        elif event.kind in CLOSES:
+            kind, key = CLOSES[event.kind]
+            waits.pop((kind, payload[key]), None)
+            if event.kind == "signal_consumed":
+                unconsumed.pop(payload["signal_id"], None)
+        elif event.kind == "signal_received":
+            unconsumed[payload["signal_id"]] = payload["name"]
+        elif event.kind in TERMINAL and terminal is None:
+            terminal = event
+    status = terminal.kind if terminal else "waiting" if waits else "running"
     return {
         "run_id": str(run_id),
         "status": status,
-        "last_sequence": last.sequence,
+        "last_sequence": history[-1].sequence,
         "input": history[0].payload,
-        "waiting_for": waiting_for,
-        "outcome": outcome,
+        "waiting_for": None if terminal or not waits else next(iter(waits.values())),
+        "pending_signals": [{"signal_id": i, "name": n} for i, n in unconsumed.items()],
+        "outcome": terminal.payload if terminal else None,
     }
 
 
@@ -121,9 +130,10 @@ def create_app(store: Store) -> FastAPI:
 
     @app.post("/runs/{run_id}/signals/approval")
     def approve(run_id: UUID, body: SignalRequest) -> dict[str, int]:
-        events(run_id)
         try:
             sequence = store.signal(run_id, body.signal_id, "approval", body.payload)
+        except LookupError as error:  # also covers a run unknown to this store
+            raise HTTPException(404, f"Run {run_id} not found") from error
         except Conflict as error:
             raise HTTPException(409, str(error)) from error
         return {"sequence": sequence}

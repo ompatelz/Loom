@@ -20,9 +20,16 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
 
+    worker = commands.add_parser("worker", help="run the demo worker")
+    worker.add_argument("--dsn", default=os.environ.get("LOOM_DSN"))
+    worker.add_argument("--queue", default="default")
+    worker.add_argument(
+        "--max-seconds", type=float, default=600, help="exit after this long"
+    )
+
     start = commands.add_parser("start")
     start.add_argument("workflow_id")
-    start.add_argument("workflow_type")
+    start.add_argument("workflow_type", nargs="?", default="approval_demo")
     start.add_argument("--queue", default="default")
     start.add_argument("--input", default="null", help="JSON input")
     for name in ("describe", "history", "approve"):
@@ -44,6 +51,21 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
         store = Store(args.dsn)
         store.migrate()
         uvicorn.run(create_app(store), host=args.host, port=args.port)
+        return 0
+
+    if args.command == "worker":
+        if not args.dsn:
+            parser.error("Set --dsn or LOOM_DSN")
+        from loom.local_worker import run_worker
+        from loom.store import Store
+
+        store = Store(args.dsn)
+        store.migrate()
+        try:
+            done = run_worker(store, args.queue, max_seconds=args.max_seconds)
+        except KeyboardInterrupt:
+            return 130
+        print(json.dumps({"tasks_run": done}))
         return 0
 
     try:
