@@ -1,5 +1,6 @@
 """PostgreSQL storage for sequential workflow runs and fenced task leases."""
 
+import json
 from dataclasses import dataclass
 from datetime import timedelta
 from importlib.resources import files
@@ -10,14 +11,26 @@ from psycopg.types.json import Json
 
 from loom.replay import (
     ActivityCompleted,
+    AwaitSignal,
     Completed,
+    ConsumeSignal,
     JSONValue,
     Schedule,
+    StartTimer,
     canonical_json,
 )
 
 MAX_ACTIVITY_ATTEMPTS = 3
-type TaskResult = Schedule | ActivityCompleted | ActivityFailed | Completed
+type TaskResult = (
+    Schedule
+    | StartTimer
+    | AwaitSignal
+    | ConsumeSignal
+    | ActivityCompleted
+    | ActivityFailed
+    | Completed
+    | ReplayFailed
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +38,13 @@ class ActivityFailed:
     step_id: str
     reason: str
     retryable: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ReplayFailed:
+    """Terminal: workflow code no longer matches its recorded history."""
+
+    message: str
 
 
 class Conflict(ValueError):
@@ -58,7 +78,7 @@ class Store:
         self.dsn = dsn
 
     def migrate(self) -> None:
-        migrations = ("001_persistence.sql", "002_recovery.sql")
+        migrations = ("001_persistence.sql", "002_recovery.sql", "003_waits.sql")
         with psycopg.connect(self.dsn) as conn:
             conn.execute("SELECT pg_advisory_xact_lock(637320001)")
             conn.execute(
@@ -168,6 +188,27 @@ class Store:
                     "arguments": activity.arguments,
                 }
                 task_kind, next_task = "decision", "activity"
+            case StartTimer(timer):
+                kind = "timer_scheduled"
+                payload = {"timer_id": timer.timer_id, "seconds": timer.seconds}
+                task_kind, next_task = "decision", None
+            case AwaitSignal(wait):
+                kind = "signal_wait_scheduled"
+                payload = {"wait_id": wait.wait_id, "name": wait.name}
+                task_kind, next_task = "decision", None
+            case ConsumeSignal(wait, signal_id, signal_payload):
+                kind = "signal_consumed"
+                payload = {
+                    "wait_id": wait.wait_id,
+                    "signal_id": signal_id,
+                    "name": wait.name,
+                    "payload": signal_payload,
+                }
+                task_kind, next_task = "decision", "decision"
+            case ReplayFailed(message):
+                kind = "replay_error"
+                payload = {"message": message}
+                task_kind, next_task = "decision", None
             case ActivityCompleted(step_id, output):
                 kind = "activity_completed"
                 payload = {"step_id": step_id, "result": output}
@@ -185,8 +226,13 @@ class Store:
                     "Expected a scheduling, activity result, or terminal decision"
                 )
 
+        # An activity result is valid at any later version, so its receipt omits the version.
         request = canonical_json(
-            {"version": expected_version, "kind": kind, "payload": payload}
+            {
+                "version": expected_version if task_kind == "decision" else None,
+                "kind": kind,
+                "payload": payload,
+            }
         )
         with psycopg.connect(self.dsn) as conn:
             run = conn.execute(
@@ -218,6 +264,11 @@ class Store:
                 source_sequence,
             ) = task
             if prior_sequence is not None:
+                if saved_kind == "activity":
+                    # Receipts from migrations 001/002 embed the version; ignore it.
+                    prior_request = canonical_json(
+                        {**json.loads(prior_request), "version": None}
+                    )
                 if request != prior_request:
                     raise Conflict(
                         f"Task {lease.task_id} already accepted a different completion"
@@ -228,14 +279,40 @@ class Store:
             if expires <= now:
                 raise StaleLease(f"Task {lease.task_id} lease expired")
             version, completed, queue = run
-            if completed or version != expected_version:
-                raise Conflict(
-                    f"Expected open run at version {expected_version}, found version {version}"
-                )
             if saved_kind != task_kind:
                 raise Conflict(
                     f"Cannot complete a {saved_kind} task with a {task_kind} result"
                 )
+            if completed:
+                raise Conflict(f"Run is closed at version {version}")
+            if saved_kind == "decision" and version != expected_version:
+                # Input arrived mid-decision. Void the lease with the requeue so this
+                # token cannot commit against the new version before a replacement claims.
+                conn.execute(
+                    """
+                    UPDATE workflow_tasks SET lease_token = NULL, lease_expires_at = NULL,
+                        claimable_at = clock_timestamp() WHERE id = %s
+                    """,
+                    (lease.task_id,),
+                )
+                conn.commit()
+                raise Conflict(
+                    f"Expected open run at version {expected_version}, found version {version}"
+                )
+            if saved_kind == "activity":
+                # While an activity is open only signals can be appended, and they
+                # do not invalidate its result. Anything else means the run moved on.
+                other = conn.execute(
+                    """
+                    SELECT 1 FROM workflow_events WHERE run_id = %s
+                      AND sequence > %s AND kind <> 'signal_received' LIMIT 1
+                    """,
+                    (lease.run_id, expected_version),
+                ).fetchone()
+                if not source_sequence <= expected_version <= version or other:
+                    raise Conflict(
+                        f"Activity result at version {expected_version} conflicts with history at {version}"
+                    )
             if (
                 isinstance(result, (ActivityCompleted, ActivityFailed))
                 and result.step_id != source["step_id"]
@@ -267,10 +344,53 @@ class Store:
                 "UPDATE workflow_tasks SET completion_sequence = %s, completion_request = %s WHERE id = %s",
                 (sequence, request, lease.task_id),
             )
+            waits = isinstance(result, (StartTimer, AwaitSignal))
             conn.execute(
                 "UPDATE workflow_runs SET version = %s, completed = %s WHERE id = %s",
-                (sequence, next_task is None, lease.run_id),
+                (sequence, next_task is None and not waits, lease.run_id),
             )
+            if isinstance(result, StartTimer):
+                conn.execute(
+                    """
+                    INSERT INTO workflow_timers (run_id, timer_id, due_at, scheduled_sequence)
+                    VALUES (%s, %s, clock_timestamp() + make_interval(secs => %s), %s)
+                    """,
+                    (
+                        lease.run_id,
+                        result.timer.timer_id,
+                        result.timer.seconds,
+                        sequence,
+                    ),
+                )
+            if (
+                isinstance(result, ConsumeSignal)
+                and not conn.execute(
+                    """
+                UPDATE workflow_signals SET consumed_sequence = %s
+                WHERE run_id = %s AND signal_id = %s AND name = %s
+                  AND request = %s AND consumed_sequence IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM workflow_signals earlier
+                      WHERE earlier.run_id = workflow_signals.run_id
+                        AND earlier.name = workflow_signals.name
+                        AND earlier.consumed_sequence IS NULL
+                        AND earlier.sequence < workflow_signals.sequence)
+                RETURNING 1
+                """,
+                    (
+                        sequence,
+                        lease.run_id,
+                        result.signal_id,
+                        result.wait.name,
+                        canonical_json(
+                            {"name": result.wait.name, "payload": result.payload}
+                        ),
+                    ),
+                ).fetchone()
+            ):
+                raise Conflict(
+                    f"Signal {result.signal_id!r} is unknown, consumed, out of order, or has a different payload"
+                )
             if next_task is not None:
                 conn.execute(
                     """
@@ -287,3 +407,131 @@ class Store:
                     ),
                 )
             return sequence
+
+    def signal(
+        self, run_id: UUID, signal_id: str, name: str, payload: JSONValue
+    ) -> int:
+        """Persist a signal on an open run. Return its history sequence.
+
+        Repeating a client signal ID with the same request returns the original sequence.
+        """
+        request = canonical_json({"name": name, "payload": payload})
+        with psycopg.connect(self.dsn) as conn:
+            run = conn.execute(
+                "SELECT version, completed, queue FROM workflow_runs WHERE id = %s FOR UPDATE",
+                (run_id,),
+            ).fetchone()
+            if run is None:
+                raise LookupError(f"Unknown run {run_id}")
+            prior = conn.execute(
+                "SELECT request, sequence FROM workflow_signals WHERE run_id = %s AND signal_id = %s",
+                (run_id, signal_id),
+            ).fetchone()
+            if prior is not None:
+                if prior[0] != request:
+                    raise Conflict(
+                        f"Signal ID {signal_id!r} was used for a different signal"
+                    )
+                return prior[1]
+            version, completed, queue = run
+            if completed:
+                raise Conflict("Run is closed and cannot accept new signals")
+
+            sequence = version + 1
+            conn.execute(
+                "INSERT INTO workflow_events (run_id, sequence, kind, payload) VALUES (%s, %s, 'signal_received', %s)",
+                (
+                    run_id,
+                    sequence,
+                    Json(
+                        {"signal_id": signal_id, "name": name, "payload": payload},
+                        dumps=canonical_json,
+                    ),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO workflow_signals (run_id, signal_id, name, request, sequence) VALUES (%s, %s, %s, %s, %s)",
+                (run_id, signal_id, name, request, sequence),
+            )
+            conn.execute(
+                "UPDATE workflow_runs SET version = %s WHERE id = %s",
+                (sequence, run_id),
+            )
+            # An open task will see this signal in fresh history; an idle matching wait needs a wakeup.
+            last = conn.execute(
+                """
+                SELECT kind, payload FROM workflow_events
+                WHERE run_id = %s AND kind <> 'signal_received'
+                ORDER BY sequence DESC LIMIT 1
+                """,
+                (run_id,),
+            ).fetchone()
+            if last[0] == "signal_wait_scheduled" and last[1]["name"] == name:
+                _wake(conn, run_id, sequence, queue)
+            return sequence
+
+    def fire_due_timers(self, queue: str) -> int:
+        """Fire each overdue timer once, by database time. Return how many fired."""
+        fired = 0
+        while True:
+            with psycopg.connect(self.dsn) as conn:
+                due = conn.execute(
+                    """
+                    SELECT t.run_id, t.timer_id FROM workflow_timers t
+                    JOIN workflow_runs r ON r.id = t.run_id
+                    WHERE r.queue = %s AND NOT r.completed AND t.fired_sequence IS NULL
+                      AND t.due_at <= clock_timestamp()
+                    ORDER BY t.due_at, t.run_id LIMIT 1
+                    """,
+                    (queue,),
+                ).fetchone()
+                if due is None:
+                    return fired
+                run_id, timer_id = due
+                # Run lock first, then the timer row; a racing firer re-checks under the lock.
+                version, completed = conn.execute(
+                    "SELECT version, completed FROM workflow_runs WHERE id = %s FOR UPDATE",
+                    (run_id,),
+                ).fetchone()
+                pending = conn.execute(
+                    """
+                    SELECT 1 FROM workflow_timers WHERE run_id = %s AND timer_id = %s
+                      AND fired_sequence IS NULL AND due_at <= clock_timestamp()
+                    FOR UPDATE
+                    """,
+                    (run_id, timer_id),
+                ).fetchone()
+                if completed or pending is None:
+                    continue
+                sequence = version + 1
+                conn.execute(
+                    "INSERT INTO workflow_events (run_id, sequence, kind, payload) VALUES (%s, %s, 'timer_fired', %s)",
+                    (
+                        run_id,
+                        sequence,
+                        Json({"timer_id": timer_id}, dumps=canonical_json),
+                    ),
+                )
+                conn.execute(
+                    "UPDATE workflow_timers SET fired_sequence = %s WHERE run_id = %s AND timer_id = %s",
+                    (sequence, run_id, timer_id),
+                )
+                conn.execute(
+                    "UPDATE workflow_runs SET version = %s WHERE id = %s",
+                    (sequence, run_id),
+                )
+                _wake(conn, run_id, sequence, queue)
+                fired += 1
+
+
+def _wake(conn: psycopg.Connection, run_id: UUID, sequence: int, queue: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO workflow_tasks (run_id, source_sequence, queue, kind)
+        SELECT %s, %s, %s, 'decision'
+        WHERE NOT EXISTS (
+            SELECT 1 FROM workflow_tasks WHERE run_id = %s AND completion_sequence IS NULL
+        )
+        """,
+        (run_id, sequence, queue, run_id),
+    )
