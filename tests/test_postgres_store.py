@@ -145,7 +145,9 @@ def test_expired_lease_cannot_mutate_and_is_reclaimed_with_a_new_token(store):
     with pytest.raises(Conflict, match="version"):
         store.complete(current, 0, decision)
     assert [event.kind for event in store.history(run_id)] == ["started"]
-    assert store.complete(current, 1, decision) == 2
+    with pytest.raises(StaleLease):  # the version conflict voided this lease
+        store.complete(current, 1, decision)
+    assert store.complete(store.claim("default", LEASE), 1, decision) == 2
 
 
 def test_atomic_rollback_when_queue_insertion_fails(store):
