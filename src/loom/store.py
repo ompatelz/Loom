@@ -1,5 +1,6 @@
 """PostgreSQL storage for sequential workflow runs and fenced task leases."""
 
+import json
 from dataclasses import dataclass
 from datetime import timedelta
 from importlib.resources import files
@@ -263,6 +264,11 @@ class Store:
                 source_sequence,
             ) = task
             if prior_sequence is not None:
+                if saved_kind == "activity":
+                    # Receipts from migrations 001/002 embed the version; ignore it.
+                    prior_request = canonical_json(
+                        {**json.loads(prior_request), "version": None}
+                    )
                 if request != prior_request:
                     raise Conflict(
                         f"Task {lease.task_id} already accepted a different completion"

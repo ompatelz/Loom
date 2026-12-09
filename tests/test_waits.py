@@ -5,6 +5,7 @@ import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from importlib.resources import files
 from threading import Barrier
 from uuid import uuid4
 
@@ -22,6 +23,7 @@ from loom.replay import (
     ConsumeSignal,
     InvalidHistory,
     ReplayMismatch,
+    Schedule,
     SignalConsumed,
     SignalReceived,
     SignalWaitScheduled,
@@ -31,6 +33,7 @@ from loom.replay import (
     TimerScheduled,
     Waiting,
     WaitSignal,
+    canonical_json,
     replay,
 )
 from loom.store import Conflict, StaleLease, Store
@@ -491,3 +494,40 @@ def test_consume_signal_must_match_the_persisted_signal(store):
             store.complete(lease, 3, bad)
     assert _kinds(store, run_id) == ["started", "signal_received", "signal_received"]
     store.complete(lease, 3, ConsumeSignal(wait, "s1", {"ok": True}))
+
+
+def test_upgrade_accepts_pre_003_activity_receipts(schema_dsn):
+    with psycopg.connect(schema_dsn) as conn:
+        for name in ("001_persistence.sql", "002_recovery.sql"):
+            conn.execute(files("loom").joinpath("migrations", name).read_text("utf-8"))
+        conn.execute("CREATE TABLE loom_migrations (version integer PRIMARY KEY)")
+        conn.execute("INSERT INTO loom_migrations VALUES (1), (2)")
+    storage = Store(schema_dsn)
+    run_id = storage.start("w", "wf", "default", None)
+    decision = storage.claim("default", LEASE)
+    storage.complete(decision, 1, Schedule(Activity("a", "act", None)))
+    lease = storage.claim("default", LEASE)
+    old_receipt = canonical_json(
+        {
+            "version": 2,
+            "kind": "activity_completed",
+            "payload": {"step_id": "a", "result": 7},
+        }
+    )
+    with psycopg.connect(schema_dsn) as conn:  # what the pre-003 code committed
+        conn.execute(
+            'INSERT INTO workflow_events (run_id, sequence, kind, payload) VALUES (%s, 3, \'activity_completed\', \'{"step_id":"a","result":7}\')',
+            (run_id,),
+        )
+        conn.execute(
+            "UPDATE workflow_tasks SET completion_sequence = 3, completion_request = %s WHERE id = %s",
+            (old_receipt, lease.task_id),
+        )
+        conn.execute("UPDATE workflow_runs SET version = 3")
+    storage.migrate()
+    storage.signal(run_id, "s", "approve", 1)  # refreshes the run version to 4
+    done = ActivityCompleted("a", 7)
+    assert storage.complete(lease, 2, done) == 3
+    assert storage.complete(lease, 4, done) == 3
+    with pytest.raises(Conflict, match="different completion"):
+        storage.complete(lease, 2, ActivityCompleted("a", 8))
