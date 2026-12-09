@@ -225,8 +225,13 @@ class Store:
                     "Expected a scheduling, activity result, or terminal decision"
                 )
 
+        # An activity result is valid at any later version, so its receipt omits the version.
         request = canonical_json(
-            {"version": expected_version, "kind": kind, "payload": payload}
+            {
+                "version": expected_version if task_kind == "decision" else None,
+                "kind": kind,
+                "payload": payload,
+            }
         )
         with psycopg.connect(self.dsn) as conn:
             run = conn.execute(
@@ -268,25 +273,40 @@ class Store:
             if expires <= now:
                 raise StaleLease(f"Task {lease.task_id} lease expired")
             version, completed, queue = run
-            if (
-                saved_kind == "decision"
-                and not completed
-                and version != expected_version
-            ):
-                # Input arrived mid-decision: free the task so a fresh decision sees it.
-                conn.execute(
-                    "UPDATE workflow_tasks SET claimable_at = clock_timestamp() WHERE id = %s",
-                    (lease.task_id,),
-                )
-                conn.commit()
-            if completed or version != expected_version:
-                raise Conflict(
-                    f"Expected open run at version {expected_version}, found version {version}"
-                )
             if saved_kind != task_kind:
                 raise Conflict(
                     f"Cannot complete a {saved_kind} task with a {task_kind} result"
                 )
+            if completed:
+                raise Conflict(f"Run is closed at version {version}")
+            if saved_kind == "decision" and version != expected_version:
+                # Input arrived mid-decision. Void the lease with the requeue so this
+                # token cannot commit against the new version before a replacement claims.
+                conn.execute(
+                    """
+                    UPDATE workflow_tasks SET lease_token = NULL, lease_expires_at = NULL,
+                        claimable_at = clock_timestamp() WHERE id = %s
+                    """,
+                    (lease.task_id,),
+                )
+                conn.commit()
+                raise Conflict(
+                    f"Expected open run at version {expected_version}, found version {version}"
+                )
+            if saved_kind == "activity":
+                # While an activity is open only signals can be appended, and they
+                # do not invalidate its result. Anything else means the run moved on.
+                other = conn.execute(
+                    """
+                    SELECT 1 FROM workflow_events WHERE run_id = %s
+                      AND sequence > %s AND kind <> 'signal_received' LIMIT 1
+                    """,
+                    (lease.run_id, expected_version),
+                ).fetchone()
+                if not source_sequence <= expected_version <= version or other:
+                    raise Conflict(
+                        f"Activity result at version {expected_version} conflicts with history at {version}"
+                    )
             if (
                 isinstance(result, (ActivityCompleted, ActivityFailed))
                 and result.step_id != source["step_id"]
@@ -342,12 +362,29 @@ class Store:
                     """
                 UPDATE workflow_signals SET consumed_sequence = %s
                 WHERE run_id = %s AND signal_id = %s AND name = %s
-                  AND consumed_sequence IS NULL RETURNING 1
+                  AND request = %s AND consumed_sequence IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM workflow_signals earlier
+                      WHERE earlier.run_id = workflow_signals.run_id
+                        AND earlier.name = workflow_signals.name
+                        AND earlier.consumed_sequence IS NULL
+                        AND earlier.sequence < workflow_signals.sequence)
+                RETURNING 1
                 """,
-                    (sequence, lease.run_id, result.signal_id, result.wait.name),
+                    (
+                        sequence,
+                        lease.run_id,
+                        result.signal_id,
+                        result.wait.name,
+                        canonical_json(
+                            {"name": result.wait.name, "payload": result.payload}
+                        ),
+                    ),
                 ).fetchone()
             ):
-                raise Conflict(f"Signal {result.signal_id!r} is unknown or consumed")
+                raise Conflict(
+                    f"Signal {result.signal_id!r} is unknown, consumed, out of order, or has a different payload"
+                )
             if next_task is not None:
                 conn.execute(
                     """

@@ -15,6 +15,7 @@ from psycopg.conninfo import make_conninfo
 
 from loom.replay import (
     Activity,
+    ActivityCompleted,
     ActivityScheduled,
     AwaitSignal,
     Completed,
@@ -32,7 +33,7 @@ from loom.replay import (
     WaitSignal,
     replay,
 )
-from loom.store import Conflict, Store
+from loom.store import Conflict, StaleLease, Store
 from loom.worker import work_once
 
 LEASE = timedelta(minutes=1)
@@ -384,3 +385,109 @@ def test_timer_survives_process_restart(schema_dsn):
     ]
     run_process()
     assert len(storage.history(run_id)) == 4
+
+
+def test_stale_decision_requeue_voids_the_old_token(store):
+    run_id = store.start("w", "approval_only", "default", None)
+    old = store.claim("default", LEASE)
+    store.signal(run_id, "s1", "approve", 1)
+    wait = AwaitSignal(WaitSignal("a", "approve"))
+    with pytest.raises(Conflict, match="version"):
+        store.complete(old, 1, wait)
+    # Before any replacement claims, the old token cannot commit even at the new version.
+    with pytest.raises(StaleLease):
+        store.complete(old, 2, ConsumeSignal(WaitSignal("a", "approve"), "s1", 1))
+    new = store.claim("default", LEASE)
+    assert new.task_id == old.task_id and new.token != old.token
+    assert _kinds(store, run_id) == ["started", "signal_received"]
+
+
+def _leased_activity(store, name="act"):
+    def wf(_input):
+        return (yield Activity("a", name, None))
+
+    run_id = store.start("w", "wf", "default", None)
+    assert _step(store, {"wf": wf})
+    return run_id, wf, store.claim("default", LEASE)
+
+
+def test_signal_during_leased_activity_does_not_reject_or_charge_an_attempt(store):
+    run_id, wf, lease = _leased_activity(store)
+    assert lease.kind == "activity" and lease.attempt == 1
+    store.signal(run_id, "s1", "approve", 1)
+    store.signal(run_id, "s2", "approve", 2)
+    sequence = store.complete(lease, 2, ActivityCompleted("a", "result"))
+    assert sequence == 5
+    # Lost response: the same report is accepted again, also with a refreshed version.
+    assert store.complete(lease, 2, ActivityCompleted("a", "result")) == sequence
+    assert store.complete(lease, 4, ActivityCompleted("a", "result")) == sequence
+    with pytest.raises(Conflict, match="different completion"):
+        store.complete(lease, 2, ActivityCompleted("a", "other"))
+    assert _kinds(store, run_id) == [
+        "started",
+        "activity_scheduled",
+        "signal_received",
+        "signal_received",
+        "activity_completed",
+    ]
+    assert _step(store, {"wf": wf})
+    assert store.history(run_id)[-1].payload == "result"
+
+
+def test_worker_commits_activity_result_once_despite_signal_during_execution(store):
+    def wf(_input):
+        return (yield Activity("a", "act", None))
+
+    run_id = store.start("w", "wf", "default", None)
+    assert _step(store, {"wf": wf})
+    calls = []
+
+    def act(lease, _activity):
+        calls.append(lease.attempt)
+        store.signal(run_id, "s1", "approve", 1)
+        return "ok"
+
+    assert work_once(store, "default", {"wf": wf}, {"act": act}, lease_for=LEASE)
+    assert calls == [1]
+    kinds = _kinds(store, run_id)
+    assert kinds == [
+        "started",
+        "activity_scheduled",
+        "signal_received",
+        "activity_completed",
+    ]
+    assert "activity_retry_scheduled" not in kinds
+
+
+def test_activity_result_rejected_if_non_signal_history_intervened(store):
+    run_id, _wf, lease = _leased_activity(store)
+    with pytest.raises(Conflict, match="conflicts"):
+        store.complete(lease, 1, ActivityCompleted("a", 1))  # claims a stale snapshot
+    with pytest.raises(Conflict, match="conflicts"):
+        store.complete(lease, 9, ActivityCompleted("a", 1))  # claims a future snapshot
+    with psycopg.connect(store.dsn) as conn:  # a foreign event slips in
+        conn.execute(
+            "INSERT INTO workflow_events (run_id, sequence, kind, payload) VALUES (%s, 3, 'timer_fired', '{}')",
+            (run_id,),
+        )
+        conn.execute("UPDATE workflow_runs SET version = 3")
+    with pytest.raises(Conflict, match="conflicts"):
+        store.complete(lease, 2, ActivityCompleted("a", 1))
+
+
+def test_consume_signal_must_match_the_persisted_signal(store):
+    run_id = store.start("w", "approval_only", "default", None)
+    store.signal(run_id, "s1", "approve", {"ok": True})
+    store.signal(run_id, "s2", "approve", 2)
+    lease = store.claim("default", LEASE)
+    wait = WaitSignal("a", "approve")
+    for bad in (
+        ConsumeSignal(wait, "s1", {"ok": False}),  # forged payload
+        ConsumeSignal(wait, "s2", 2),  # skips the earlier signal
+        ConsumeSignal(wait, "missing", 2),
+        ConsumeSignal(WaitSignal("a", "other"), "s1", {"ok": True}),  # wrong name
+    ):
+        with pytest.raises(Conflict, match="signal|Signal"):
+            store.complete(lease, 3, bad)
+    assert _kinds(store, run_id) == ["started", "signal_received", "signal_received"]
+    store.complete(lease, 3, ConsumeSignal(wait, "s1", {"ok": True}))
