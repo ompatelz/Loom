@@ -1,6 +1,8 @@
 """PostgreSQL storage for sequential workflow runs and fenced task leases."""
 
 import json
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import timedelta
 from importlib.resources import files
@@ -74,12 +76,28 @@ class RecordedEvent:
 
 
 class Store:
-    def __init__(self, dsn: str) -> None:
+    """A store with one short transaction per operation.
+
+    A supplied connection context must commit on success and roll back on error.
+    Its caller owns the lifetime of any underlying pool.
+    """
+
+    def __init__(
+        self,
+        dsn: str,
+        *,
+        connection: Callable[[], AbstractContextManager[psycopg.Connection]]
+        | None = None,
+    ) -> None:
         self.dsn = dsn
+        self._connection = connection if connection is not None else self._connect
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.dsn)
 
     def migrate(self) -> None:
         migrations = ("001_persistence.sql", "002_recovery.sql", "003_waits.sql")
-        with psycopg.connect(self.dsn) as conn:
+        with self._connection() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(637320001)")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS loom_migrations (version integer PRIMARY KEY)"
@@ -103,7 +121,7 @@ class Store:
     ) -> UUID:
         """Create a run and its first decision atomically, or return the existing ID."""
         encoded = canonical_json(input)
-        with psycopg.connect(self.dsn) as conn:
+        with self._connection() as conn:
             created = conn.execute(
                 """
                 INSERT INTO workflow_runs (id, workflow_id, workflow_type, queue, input)
@@ -143,7 +161,7 @@ class Store:
             return run_id
 
     def history(self, run_id: UUID) -> list[RecordedEvent]:
-        with psycopg.connect(self.dsn) as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 "SELECT sequence, kind, payload FROM workflow_events WHERE run_id = %s ORDER BY sequence",
                 (run_id,),
@@ -153,7 +171,7 @@ class Store:
     def claim(self, queue: str, lease_for: timedelta) -> Lease | None:
         if lease_for <= timedelta(0):
             raise ValueError("Lease duration must be positive")
-        with psycopg.connect(self.dsn) as conn:
+        with self._connection() as conn:
             row = conn.execute(
                 """
                 UPDATE workflow_tasks
@@ -234,7 +252,7 @@ class Store:
                 "payload": payload,
             }
         )
-        with psycopg.connect(self.dsn) as conn:
+        with self._connection() as conn:
             run = conn.execute(
                 "SELECT version, completed, queue FROM workflow_runs WHERE id = %s FOR UPDATE",
                 (lease.run_id,),
@@ -416,7 +434,7 @@ class Store:
         Repeating a client signal ID with the same request returns the original sequence.
         """
         request = canonical_json({"name": name, "payload": payload})
-        with psycopg.connect(self.dsn) as conn:
+        with self._connection() as conn:
             run = conn.execute(
                 "SELECT version, completed, queue FROM workflow_runs WHERE id = %s FOR UPDATE",
                 (run_id,),
@@ -474,7 +492,7 @@ class Store:
         """Fire each overdue timer once, by database time. Return how many fired."""
         fired = 0
         while True:
-            with psycopg.connect(self.dsn) as conn:
+            with self._connection() as conn:
                 due = conn.execute(
                     """
                     SELECT t.run_id, t.timer_id FROM workflow_timers t
