@@ -81,6 +81,8 @@ uv run --locked loom history $run
 
 The worker runs only `approval_demo`. This demo is separate from the crash demo above: the crash demo (`python -m loom.recovery_demo`) starts its own worker processes and kills one on purpose, while `loom worker` is a single long-lived process you stop yourself.
 
+For `approval_demo`, an explicit `delay_seconds` must be a finite non-negative number. The API rejects invalid delays with HTTP 422 before creating the run. If an older run already contains an invalid delay, the worker records `replay_error` when it next claims that run.
+
 ## Evidence and scope
 
 [docs/EVIDENCE.md](docs/EVIDENCE.md) lists what each check exercises, the commands to reproduce it, and the measurements, which come from one development machine.

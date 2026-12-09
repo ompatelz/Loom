@@ -4,17 +4,26 @@ import sys
 import time
 from datetime import timedelta
 
-from loom.replay import JSONValue, Timer, WaitSignal
+from loom.replay import InvalidWorkflowInput, JSONValue, Timer, WaitSignal
 from loom.store import Store
 from loom.worker import work_once
 
 DEMO_TYPE = "approval_demo"
 
 
+def approval_timer(run_input: JSONValue) -> Timer:
+    delay = run_input.get("delay_seconds", 2) if isinstance(run_input, dict) else 2
+    try:
+        return Timer("delay", delay)
+    except ValueError as error:
+        raise InvalidWorkflowInput(
+            "delay_seconds must be a finite non-negative number"
+        ) from error
+
+
 def approval_demo(run_input: JSONValue):
     """Wait `delay_seconds` (default 2), then for an `approval` signal; return it."""
-    delay = run_input.get("delay_seconds", 2) if isinstance(run_input, dict) else 2
-    yield Timer("delay", delay)
+    yield approval_timer(run_input)
     approval = yield WaitSignal("approval", "approval")
     return {"approved": approval}
 

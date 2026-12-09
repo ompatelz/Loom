@@ -9,6 +9,7 @@ from loom.replay import (
     ActivityScheduled,
     Event,
     InvalidHistory,
+    InvalidWorkflowInput,
     JSONValue,
     ReplayMismatch,
     SignalConsumed,
@@ -84,7 +85,7 @@ def work_once(
                 records[0].payload,
                 activity_history(records),
             )
-        except (ReplayMismatch, InvalidHistory) as error:
+        except (ReplayMismatch, InvalidHistory, InvalidWorkflowInput) as error:
             result = ReplayFailed(str(error))
         if isinstance(result, Waiting):
             raise RuntimeError("A decision task cannot follow an incomplete activity")
