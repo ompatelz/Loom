@@ -1,0 +1,150 @@
+"""Demonstrate recovery after a separate worker exits after committing an effect."""
+
+import argparse
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from dataclasses import asdict
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+from uuid import UUID, uuid4
+
+from loom.demo import review
+from loom.replay import Activity, JSONValue, canonical_json
+from loom.store import Lease, Store
+from loom.worker import work_once
+
+CRASH_EXIT_CODE = 77
+
+
+def _generate(path: Path, lease: Lease, activity: Activity, crash: bool) -> JSONValue:
+    request = canonical_json(activity.arguments)
+    key = (str(lease.run_id), activity.step_id)
+    with closing(sqlite3.connect(path)) as db, db:
+        inserted = db.execute(
+            "INSERT INTO effects VALUES (?, ?, ?, ?) ON CONFLICT (run_id, step_id) DO NOTHING",
+            (*key, request, uuid4().hex),
+        ).rowcount
+        saved_request, artifact_id = db.execute(
+            "SELECT request, artifact_id FROM effects WHERE run_id = ? AND step_id = ?",
+            key,
+        ).fetchone()
+        if request != saved_request:
+            raise ValueError("The effect key already has a different request")
+
+    print(
+        json.dumps(
+            {
+                "attempt": lease.attempt,
+                "created": bool(inserted),
+                "artifact_id": artifact_id,
+            }
+        ),
+        flush=True,
+    )
+    if crash:
+        os._exit(CRASH_EXIT_CODE)
+    return {"artifact_id": artifact_id}
+
+
+def _worker(store: Store, queue: str, run_id: UUID, path: Path, crash: bool) -> None:
+    activities = {
+        "generate_artifact": lambda lease, activity: _generate(
+            path, lease, activity, crash
+        ),
+        "record_review": lambda _lease, _activity: {"reviewed": True},
+    }
+    deadline = monotonic() + 15
+    while monotonic() < deadline:
+        if not work_once(
+            store, queue, {"review": review}, activities, lease_for=timedelta(seconds=3)
+        ):
+            sleep(0.1)
+        history = store.history(run_id)
+        if history[-1].kind in {"completed", "failed"}:
+            return
+    raise TimeoutError("Recovery demo worker did not finish before its deadline")
+
+
+def run_demo(store: Store) -> dict:
+    store.migrate()
+    queue = f"recovery-{uuid4()}"
+    run_id = store.start(queue, "review", queue, {"document": "review-me.txt"})
+    with TemporaryDirectory(prefix="loom-effects-") as tmp:
+        path = Path(tmp) / "effects.sqlite"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE effects (run_id TEXT, step_id TEXT, request TEXT,
+                         artifact_id TEXT, PRIMARY KEY (run_id, step_id))""")
+        command = [
+            sys.executable,
+            "-m",
+            "loom.recovery_demo",
+            "--worker",
+            queue,
+            "--run-id",
+            str(run_id),
+            "--effects",
+            str(path),
+        ]
+        env = {**os.environ, "LOOM_DSN": store.dsn}
+        crashed = subprocess.run(
+            [*command, "--crash"], capture_output=True, text=True, timeout=20, env=env
+        )
+        if crashed.returncode != CRASH_EXIT_CODE:
+            raise RuntimeError(
+                f"Expected worker crash after effect commit: {crashed.stderr}"
+            )
+        before = [event.kind for event in store.history(run_id)]
+        if before != ["started", "activity_scheduled"]:
+            raise RuntimeError(
+                f"An unexpected event committed before the crash: {before}"
+            )
+
+        recovered = subprocess.run(
+            command, check=True, capture_output=True, text=True, timeout=20, env=env
+        )
+        attempts = [json.loads(process.stdout) for process in (crashed, recovered)]
+        history = store.history(run_id)
+        with closing(sqlite3.connect(path)) as db:
+            (effects,) = db.execute("SELECT count(*) FROM effects").fetchone()
+        if (
+            effects != 1
+            or history[-1].kind != "completed"
+            or [row["attempt"] for row in attempts] != [1, 2]
+            or [row["created"] for row in attempts] != [True, False]
+            or attempts[0]["artifact_id"] != attempts[1]["artifact_id"]
+        ):
+            raise RuntimeError("Recovery did not produce two attempts and one effect")
+        return {
+            "run_id": str(run_id),
+            "effect_rows": effects,
+            "attempts": attempts,
+            "history": [asdict(event) for event in history],
+        }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--worker", help=argparse.SUPPRESS)
+    parser.add_argument("--run-id", type=UUID, help=argparse.SUPPRESS)
+    parser.add_argument("--effects", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--crash", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    dsn = os.environ.get("LOOM_DSN")
+    if not dsn:
+        parser.error("Set LOOM_DSN to a PostgreSQL database for the demo")
+    if args.worker and args.run_id and args.effects:
+        _worker(Store(dsn), args.worker, args.run_id, args.effects, args.crash)
+    elif args.worker or args.run_id or args.effects or args.crash:
+        parser.error("Invalid demo worker arguments")
+    else:
+        print(json.dumps(run_demo(Store(dsn)), indent=2))
+
+
+if __name__ == "__main__":
+    main()

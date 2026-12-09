@@ -16,7 +16,15 @@ from loom.replay import (
     canonical_json,
 )
 
-type TaskResult = Schedule | ActivityCompleted | Completed
+MAX_ACTIVITY_ATTEMPTS = 3
+type TaskResult = Schedule | ActivityCompleted | ActivityFailed | Completed
+
+
+@dataclass(frozen=True, slots=True)
+class ActivityFailed:
+    step_id: str
+    reason: str
+    retryable: bool = True
 
 
 class Conflict(ValueError):
@@ -35,6 +43,7 @@ class Lease:
     source_sequence: int
     attempt: int
     token: UUID
+    workflow_type: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,22 +58,25 @@ class Store:
         self.dsn = dsn
 
     def migrate(self) -> None:
-        migration = (
-            files("loom")
-            .joinpath("migrations", "001_persistence.sql")
-            .read_text("utf-8")
-        )
+        migrations = ("001_persistence.sql", "002_recovery.sql")
         with psycopg.connect(self.dsn) as conn:
             conn.execute("SELECT pg_advisory_xact_lock(637320001)")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS loom_migrations (version integer PRIMARY KEY)"
             )
-            applied = conn.execute(
-                "SELECT 1 FROM loom_migrations WHERE version = 1"
-            ).fetchone()
-            if applied is None:
-                conn.execute(migration)
-                conn.execute("INSERT INTO loom_migrations (version) VALUES (1)")
+            applied = {
+                row[0] for row in conn.execute("SELECT version FROM loom_migrations")
+            }
+            for version, migration in enumerate(migrations, start=1):
+                if version not in applied:
+                    conn.execute(
+                        files("loom")
+                        .joinpath("migrations", migration)
+                        .read_text("utf-8")
+                    )
+                    conn.execute(
+                        "INSERT INTO loom_migrations (version) VALUES (%s)", (version,)
+                    )
 
     def start(
         self, workflow_id: str, workflow_type: str, queue: str, input: JSONValue
@@ -125,7 +137,12 @@ class Store:
             row = conn.execute(
                 """
                 UPDATE workflow_tasks
-                SET lease_token = %s, claimable_at = clock_timestamp() + %s, attempt = attempt + 1
+                SET lease_token = %s, lease_expires_at = statement_timestamp() + %s,
+                    claimable_at = statement_timestamp() + %s +
+                        CASE WHEN kind = 'activity' AND attempt + 1 < %s
+                             THEN LEAST(attempt + 1, 4) * interval '1 second'
+                             ELSE interval '0 seconds' END,
+                    attempt = attempt + 1
                 WHERE id = (
                     SELECT id FROM workflow_tasks
                     WHERE queue = %s AND completion_sequence IS NULL
@@ -133,9 +150,10 @@ class Store:
                     ORDER BY claimable_at, id
                     LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
-                RETURNING id, run_id, kind, source_sequence, attempt, lease_token
+                RETURNING id, run_id, kind, source_sequence, attempt, lease_token,
+                    (SELECT workflow_type FROM workflow_runs WHERE id = workflow_tasks.run_id)
                 """,
-                (uuid4(), lease_for, queue),
+                (uuid4(), lease_for, lease_for, MAX_ACTIVITY_ATTEMPTS, queue),
             ).fetchone()
         return Lease(*row) if row else None
 
@@ -154,6 +172,10 @@ class Store:
                 kind = "activity_completed"
                 payload = {"step_id": step_id, "result": output}
                 task_kind, next_task = "activity", "decision"
+            case ActivityFailed(step_id, reason, retryable):
+                kind = "failed"
+                payload = {"step_id": step_id, "reason": reason, "retryable": retryable}
+                task_kind, next_task = "activity", None
             case Completed(output):
                 kind = "completed"
                 payload = output
@@ -173,8 +195,8 @@ class Store:
             ).fetchone()
             task = conn.execute(
                 """
-                SELECT t.lease_token, t.kind, t.claimable_at, t.completion_sequence,
-                       t.completion_request, e.payload
+                SELECT t.lease_token, t.kind, t.lease_expires_at, t.completion_sequence,
+                       t.completion_request, e.payload, t.attempt, t.source_sequence
                 FROM workflow_tasks t JOIN workflow_events e
                   ON (e.run_id, e.sequence) = (t.run_id, t.source_sequence)
                 WHERE t.id = %s AND t.run_id = %s
@@ -185,7 +207,16 @@ class Store:
             if task is None or task[0] is None or task[0] != lease.token:
                 raise StaleLease(f"Task {lease.task_id} is owned by another attempt")
 
-            _, saved_kind, expires, prior_sequence, prior_request, source = task
+            (
+                _,
+                saved_kind,
+                expires,
+                prior_sequence,
+                prior_request,
+                source,
+                attempt,
+                source_sequence,
+            ) = task
             if prior_sequence is not None:
                 if request != prior_request:
                     raise Conflict(
@@ -206,10 +237,26 @@ class Store:
                     f"Cannot complete a {saved_kind} task with a {task_kind} result"
                 )
             if (
-                isinstance(result, ActivityCompleted)
+                isinstance(result, (ActivityCompleted, ActivityFailed))
                 and result.step_id != source["step_id"]
             ):
                 raise Conflict("Activity result does not match the scheduled step")
+
+            if (
+                isinstance(result, ActivityCompleted)
+                and attempt > MAX_ACTIVITY_ATTEMPTS
+            ):
+                raise Conflict("Activity attempt budget exhausted")
+
+            retry = (
+                isinstance(result, ActivityFailed)
+                and result.retryable
+                and attempt < MAX_ACTIVITY_ATTEMPTS
+            )
+            if retry:
+                kind, next_task = "activity_retry_scheduled", "activity"
+            if isinstance(result, ActivityFailed):
+                payload = {**payload, "attempts": min(attempt, MAX_ACTIVITY_ATTEMPTS)}
 
             sequence = version + 1
             conn.execute(
@@ -227,9 +274,16 @@ class Store:
             if next_task is not None:
                 conn.execute(
                     """
-                    INSERT INTO workflow_tasks (run_id, source_sequence, queue, kind)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO workflow_tasks (run_id, source_sequence, queue, kind, attempt, claimable_at)
+                    VALUES (%s, %s, %s, %s, %s, clock_timestamp() + %s)
                     """,
-                    (lease.run_id, sequence, queue, next_task),
+                    (
+                        lease.run_id,
+                        source_sequence if retry else sequence,
+                        queue,
+                        next_task,
+                        attempt if retry else 0,
+                        timedelta(seconds=min(attempt, 4) if retry else 0),
+                    ),
                 )
             return sequence
