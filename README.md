@@ -2,7 +2,7 @@
 
 **A Python workflow engine designed to pick up after a worker crash.** The design stores workflow decisions in PostgreSQL and replays them to recover progress.
 
-**Status:** Loom supports replay, PostgreSQL persistence, and bounded recovery of sequential activities. Durable timers and approval signals are next.
+**Status:** Loom supports replay, PostgreSQL persistence, bounded recovery of sequential activities, durable timers, approval signals, and a trusted-local HTTP API and CLI. The test suite (80 tests, including real PostgreSQL integration tests) and the manual CLI flow below passed on the integrated branch. The invariant checker, evidence tooling, and release checks are still to come.
 
 ## Run the replay milestone
 
@@ -33,6 +33,51 @@ uv run --locked pytest -q
 Wait for `docker exec loom-postgres pg_isready` to report that PostgreSQL is accepting connections before running the demo. The integration tests use isolated schemas and skip when `LOOM_TEST_DSN` is unset.
 
 With `LOOM_DSN` still set, run `uv run --locked python -m loom.recovery_demo`. Two Python worker processes exercise the crash window. The first exits abruptly after committing a mock artifact in a separate SQLite database. The replacement waits for the task to become claimable, reuses the saved artifact, and completes the workflow. The JSON report includes both attempts, the effect row count, and the committed history. The mock effect and its receipt are stored in the same row. For an external service, its activity handler must supply an equivalent idempotency guarantee. [Python process exit](https://docs.python.org/3.12/library/os.html#os._exit) · [SQLite transaction context](https://docs.python.org/3.12/library/sqlite3.html#how-to-use-the-connection-context-manager)
+
+## Try the approval workflow (API, worker, client)
+
+The demo workflow `approval_demo` waits for a timer (2 seconds by default), then for an `approval` signal, and completes with the approval payload. It needs PostgreSQL and three PowerShell terminals in the Loom folder. The API has no authentication and binds to `127.0.0.1`; it is for trusted local use only.
+
+Database, once (reuse the container from the previous section):
+
+```powershell
+docker run --rm -d --name loom-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=loom_dev -e POSTGRES_DB=loom postgres:17-alpine
+docker exec loom-postgres pg_isready
+```
+
+In every terminal, set the connection string (the client terminal only needs `--url` if you change the port):
+
+```powershell
+$env:LOOM_DSN = 'postgresql://postgres:loom_dev@127.0.0.1:5432/loom'
+```
+
+Terminal 1, API (applies migrations, listens on `http://127.0.0.1:8000`, stop with Ctrl-C):
+
+```powershell
+uv run --locked loom serve
+```
+
+Terminal 2, worker (processes tasks and fires timers; exits by itself after `--max-seconds`, default 600, or on Ctrl-C):
+
+```powershell
+uv run --locked loom worker
+```
+
+Terminal 3, client. Commands print JSON on success and print the error JSON to stderr with exit code 1 on failure:
+
+```powershell
+$run = (uv run --locked loom start demo-1 | ConvertFrom-Json).run_id
+uv run --locked loom describe $run
+uv run --locked loom approve $run approval-1 --payload true
+uv run --locked loom describe $run
+uv run --locked loom history $run
+```
+
+`start` takes a unique workflow ID, so repeating the same command returns the same run and a different input under that ID is a 409 conflict. Use `--input '{"delay_seconds": 30}'` to lengthen the timer. After the timer, `describe` shows `status: waiting` with `waiting_for.type: signal`. Approving sends one signal, identified by the ID you choose. Retrying the same ID with the same payload returns the same `sequence`, the same ID with a different payload is a 409, and an unknown run is a 404. You may approve early: the signal is kept under `pending_signals` and consumed once the workflow reaches its wait.
+
+`--payload` is JSON and defaults to `null`. A bare `loom approve $run approval-1` therefore completes the run with `{"approved": null}`; pass `--payload true` to see `{"approved": true}`. After completion, `describe` reports `status: completed` and the payload under `outcome`, and `history` lists `started`, `timer_scheduled`, `timer_fired`, `signal_wait_scheduled`, `signal_received`, `signal_consumed`, and `completed` in order. Other terminal statuses are `failed` and `replay_error` (workflow code no longer matches its recorded history).
+
+The worker runs only `approval_demo`. This demo is separate from the crash demo above: the crash demo (`python -m loom.recovery_demo`) starts its own worker processes and kills one on purpose, while `loom worker` is a single long-lived process you stop yourself.
 
 ## Start here
 
