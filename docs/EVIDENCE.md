@@ -1,0 +1,77 @@
+# Verification evidence
+
+Everything here was measured on one development machine, on `ompatelz/loom-evidence`
+(merged with wait commit `81c9a07`). Re-run the commands to reproduce; timings vary.
+
+## What is checked, and how real it is
+
+| Tool | What it exercises |
+| --- | --- |
+| `loom.invariants.check_history` | Pure checker over any event list. Understands activity, retry, timer, signal and `replay_error` events. Unit-tested on hand-built histories (`tests/test_invariants.py`). |
+| `loom.invariants.check_run` | `check_history` plus cross-checks of the `workflow_runs`, `workflow_tasks`, `workflow_timers` and `workflow_signals` rows. Tested on histories made by the real engine (`tests/test_invariants_postgres.py`). |
+| `loom.simulation --mode simulated` | Real `Store`/worker on real PostgreSQL. Crashes are **exceptions** in one process; no process dies. |
+| `loom.simulation --mode process` | Same, but crash faults call `os._exit(77)` in a **child worker process**, so the lease really is orphaned. |
+| `loom.recovery_demo` | Core demo of one crash after a committed effect (unchanged). |
+| `loom.benchmark` | Real `replay` and real PostgreSQL engine; no mocks. |
+
+Simulated and process runs use the same seeded fault plan and are compared with a pure
+model of the expected outcome, so they must agree. Neither exercises timers or signals;
+those are covered by `tests/test_waits.py` and `tests/test_invariants_postgres.py`.
+
+### Wait rules the checker enforces
+- At most one blocker (activity, timer or signal wait) is open; `signal_received` and
+  `timer_fired` are external and may arrive any time before the terminal event.
+- A run blocked on a timer or signal wait may have **no open task** (idle) or one
+  (woken); any other non-terminal run has exactly one; terminal runs have none.
+- `timer_fired` must reference a scheduled, unfired timer; timer IDs are unique.
+- `signal_consumed` must reference a previously received signal with the same name and
+  payload, consume it once, in arrival order per name, and match the open wait (or be an
+  early consumption with a new `wait_id`). Terminals: `completed`, `failed`, `replay_error`.
+- Rows: every timer/signal row must point at the matching event, and counts must match.
+
+## Environment
+Windows 11 (10.0.26300), Python 3.12.9, psycopg 3.3.9, PostgreSQL 17.5 on
+127.0.0.1:55439, uv 0.12.7. Scope: local, single machine, isolated schema per run.
+CI uses `postgres:17` as a service on `ubuntu-latest`; **CI has not been run yet**.
+
+## Commands and results
+Set `LOOM_DSN` and `LOOM_TEST_DSN` to the PostgreSQL DSN first.
+
+- `uv run ruff check .` — clean.
+- `uv run pytest -q -rs` — **53 passed, 0 skipped, 100.7 s** (includes the worker-restart
+  and timer-restart subprocess tests).
+- `uv run python -m loom.recovery_demo` — passes.
+
+Seeded scenarios, 6 workflows each (two activities per workflow, 3 attempts per
+activity, 1 s lease):
+
+| Command | Crash restarts | Predicted = observed outcomes | Effect rows | Duplicate effects | Invariant violations | Model mismatches | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `python -m loom.simulation --seed 1 --mode simulated` | 2 | 4 completed / 2 failed | 11 | 0 | 0 | 0 | 16.2 s |
+| `python -m loom.simulation --seed 1 --mode process` | 2 | 4 completed / 2 failed | 11 | 0 | 0 | 0 | 16.6 s |
+| `python -m loom.simulation --seed 3 --mode simulated` | 3 | 2 / 4 | 7 | 0 | 0 | 0 | 16.8 s |
+| `python -m loom.simulation --seed 3 --mode process` | 3 | 2 / 4 | 7 | 0 | 0 | 0 | 20.0 s |
+| `python -m loom.simulation --seed 11 --mode process` | 4 | 3 / 3 | 8 | 0 | 0 | 0 | 19.7 s |
+
+(Seed 1 rows were measured before the wait merge; the others after.)
+
+### Benchmark
+`python -m loom.benchmark` (defaults: 20 workflows, workers 1 and 4, replay sizes
+10/100/1000, 20 repeats; each workflow is the two-activity `review` example = 5 tasks).
+
+| Measure | Result |
+| --- | --- |
+| Replay median, 10 / 100 / 1000 activities | 0.18 / 1.8 / 20.4 ms (linear) |
+| Engine, 1 worker, 100 tasks | 0.4 workflows/s; task p50 440 ms, p95 637 ms |
+| Engine, 4 worker threads, 100 tasks | 1.0 workflows/s; task p50 742 ms, p95 1167 ms |
+
+An earlier run before the wait merge (same settings) gave 0.5 and 2.1 workflows/s, p50
+about 350 ms. The spread is large and the machine was busy during the later run, so
+treat these as order-of-magnitude only. A single PostgreSQL connection costs about
+115 ms here and `Store` opens several per task, which dominates task latency. Samples are
+small (100 tasks), with no warm-up, confidence intervals or repeated trials.
+
+## CI deadlines
+Simulation deadlines default to 180 s and CI sets `LOOM_SIM_DEADLINE_S=240`; the job has a
+20-minute limit. The core demo's own 15 s/20 s deadlines are not changed here.
+The pytest step fails if any test is skipped, so a missing PostgreSQL cannot pass silently.
