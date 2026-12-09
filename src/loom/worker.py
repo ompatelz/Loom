@@ -8,8 +8,17 @@ from loom.replay import (
     ActivityCompleted,
     ActivityScheduled,
     Event,
+    InvalidHistory,
     JSONValue,
+    ReplayMismatch,
+    SignalConsumed,
+    SignalReceived,
+    SignalWaitScheduled,
+    Timer,
+    TimerFired,
+    TimerScheduled,
     Waiting,
+    WaitSignal,
     Workflow,
     replay,
 )
@@ -18,6 +27,7 @@ from loom.store import (
     ActivityFailed,
     Lease,
     RecordedEvent,
+    ReplayFailed,
     Store,
 )
 
@@ -39,6 +49,16 @@ def activity_history(records: list[RecordedEvent]) -> list[Event]:
             events.append(ActivityScheduled(Activity(**record.payload)))
         elif record.kind == "activity_completed":
             events.append(ActivityCompleted(**record.payload))
+        elif record.kind == "timer_scheduled":
+            events.append(TimerScheduled(Timer(**record.payload)))
+        elif record.kind == "timer_fired":
+            events.append(TimerFired(**record.payload))
+        elif record.kind == "signal_received":
+            events.append(SignalReceived(**record.payload))
+        elif record.kind == "signal_wait_scheduled":
+            events.append(SignalWaitScheduled(WaitSignal(**record.payload)))
+        elif record.kind == "signal_consumed":
+            events.append(SignalConsumed(**record.payload))
     return events
 
 
@@ -51,17 +71,21 @@ def work_once(
     lease_for: timedelta,
 ) -> bool:
     """Claim and process one task. Activities execute outside the storage transaction."""
+    fired = store.fire_due_timers(queue)
     lease = store.claim(queue, lease_for)
     if lease is None:
-        return False
+        return fired > 0
 
     records = store.history(lease.run_id)
     if lease.kind == "decision":
-        result = replay(
-            workflows[lease.workflow_type],
-            records[0].payload,
-            activity_history(records),
-        )
+        try:
+            result = replay(
+                workflows[lease.workflow_type],
+                records[0].payload,
+                activity_history(records),
+            )
+        except (ReplayMismatch, InvalidHistory) as error:
+            result = ReplayFailed(str(error))
         if isinstance(result, Waiting):
             raise RuntimeError("A decision task cannot follow an incomplete activity")
     else:
