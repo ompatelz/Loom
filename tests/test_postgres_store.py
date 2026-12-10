@@ -260,6 +260,9 @@ def test_expired_activity_attempts_stop_at_the_budget(store):
 
 def test_real_worker_crash_preserves_one_effect(store):
     report = run_demo(store)
+    assert report["crash_exit_code"] == 77
+    assert report["effect_rows_after_crash"] == 1
+    assert report["history_before_recovery"] == report["history"][:2]
     assert report["effect_rows"] == 1
     assert [attempt["attempt"] for attempt in report["attempts"]] == [1, 2]
     assert [event["kind"] for event in report["history"]] == [
@@ -270,3 +273,6 @@ def test_real_worker_crash_preserves_one_effect(store):
         "activity_completed",
         "completed",
     ]
+    artifact = {"artifact_id": report["attempts"][0]["artifact_id"]}
+    assert report["history"][2]["payload"]["result"] == artifact
+    assert report["history"][3]["payload"]["arguments"] == artifact

@@ -74,7 +74,8 @@ def _worker(store: Store, queue: str, run_id: UUID, path: Path, crash: bool) -> 
 def run_demo(store: Store) -> dict:
     store.migrate()
     queue = f"recovery-{uuid4()}"
-    run_id = store.start(queue, "review", queue, {"document": "review-me.txt"})
+    review_input = {"document": "review-me.txt"}
+    run_id = store.start(queue, "review", queue, review_input)
     with TemporaryDirectory(prefix="loom-effects-") as tmp:
         path = Path(tmp) / "effects.sqlite"
         with closing(sqlite3.connect(path)) as db, db:
@@ -99,30 +100,68 @@ def run_demo(store: Store) -> dict:
             raise RuntimeError(
                 f"Expected worker crash after effect commit: {crashed.stderr}"
             )
-        before = [event.kind for event in store.history(run_id)]
+        before_history = store.history(run_id)
+        before = [event.kind for event in before_history]
         if before != ["started", "activity_scheduled"]:
             raise RuntimeError(
                 f"An unexpected event committed before the crash: {before}"
+            )
+        first_attempt = json.loads(crashed.stdout)
+        expected_effect = (
+            str(run_id),
+            "generate",
+            canonical_json(review_input),
+            first_attempt["artifact_id"],
+        )
+        with closing(sqlite3.connect(path)) as db:
+            before_effects = db.execute(
+                "SELECT run_id, step_id, request, artifact_id FROM effects"
+            ).fetchall()
+        if before_effects != [expected_effect]:
+            raise RuntimeError(
+                "A committed effect was missing or incorrect after the crash"
             )
 
         recovered = subprocess.run(
             command, check=True, capture_output=True, text=True, timeout=20, env=env
         )
-        attempts = [json.loads(process.stdout) for process in (crashed, recovered)]
+        attempts = [first_attempt, json.loads(recovered.stdout)]
         history = store.history(run_id)
         with closing(sqlite3.connect(path)) as db:
-            (effects,) = db.execute("SELECT count(*) FROM effects").fetchone()
+            effects = db.execute(
+                "SELECT run_id, step_id, request, artifact_id FROM effects"
+            ).fetchall()
         if (
-            effects != 1
-            or history[-1].kind != "completed"
+            effects != before_effects
             or [row["attempt"] for row in attempts] != [1, 2]
             or [row["created"] for row in attempts] != [True, False]
             or attempts[0]["artifact_id"] != attempts[1]["artifact_id"]
         ):
             raise RuntimeError("Recovery did not produce two attempts and one effect")
+        artifact = {"artifact_id": first_attempt["artifact_id"]}
+        expected_recovery = [
+            ("activity_completed", {"step_id": "generate", "result": artifact}),
+            (
+                "activity_scheduled",
+                {"step_id": "review", "name": "record_review", "arguments": artifact},
+            ),
+            ("activity_completed", {"step_id": "review", "result": {"reviewed": True}}),
+            ("completed", {"reviewed": True}),
+        ]
+        if (
+            history[:2] != before_history
+            or [(event.kind, event.payload) for event in history[2:]]
+            != expected_recovery
+        ):
+            raise RuntimeError(
+                "The committed recovery history did not use the saved effect"
+            )
         return {
             "run_id": str(run_id),
-            "effect_rows": effects,
+            "crash_exit_code": crashed.returncode,
+            "history_before_recovery": [asdict(event) for event in before_history],
+            "effect_rows_after_crash": len(before_effects),
+            "effect_rows": len(effects),
             "attempts": attempts,
             "history": [asdict(event) for event in history],
         }

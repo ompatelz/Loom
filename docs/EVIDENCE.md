@@ -11,7 +11,7 @@ Everything here was measured on one development machine, on `ompatelz/loom-evide
 | `loom.invariants.check_run` | `check_history` plus cross-checks of the `workflow_runs`, `workflow_tasks`, `workflow_timers` and `workflow_signals` rows. Tested on histories made by the real engine (`tests/test_invariants_postgres.py`). |
 | `loom.simulation --mode simulated` | Real `Store`/worker on real PostgreSQL. Crashes are **exceptions** in one process; no process dies. |
 | `loom.simulation --mode process` | Same, but crash faults call `os._exit(77)` in a **child worker process**, so the lease really is orphaned. |
-| `loom.recovery_demo` | Core demo of one crash after a committed effect (unchanged). |
+| `loom.recovery_demo` | Starts two worker processes and verifies the saved SQLite effect before and after recovery. The report records the first worker's exit code, the PostgreSQL history before the second worker starts, and the committed events that reuse the saved artifact. |
 | `loom.benchmark` | Real `replay` and real PostgreSQL engine; no mocks. |
 
 Simulated and process runs use the same seeded fault plan and are compared with a pure
