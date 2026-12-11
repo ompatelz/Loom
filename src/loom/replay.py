@@ -141,6 +141,10 @@ class InvalidHistory(ValueError):
     """Recorded events do not describe a valid sequential execution."""
 
 
+class InvalidWorkflowInput(ValueError):
+    """Workflow input cannot produce a valid decision."""
+
+
 def canonical_json(value: JSONValue) -> str:
     # Python equality treats True and 1 as equal. JSON preserves that distinction.
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)

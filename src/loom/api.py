@@ -8,7 +8,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from loom.replay import canonical_json
+from loom.local_worker import DEMO_TYPE, approval_timer
+from loom.replay import InvalidWorkflowInput, canonical_json
 from loom.store import Conflict, RecordedEvent, Store
 
 TERMINAL = {"completed", "failed", "replay_error"}
@@ -106,6 +107,11 @@ def create_app(store: Store) -> FastAPI:
 
     @app.post("/runs")
     def start(body: StartRequest) -> dict[str, str]:
+        if body.workflow_type == DEMO_TYPE:
+            try:
+                approval_timer(body.input)
+            except InvalidWorkflowInput as error:
+                raise HTTPException(422, str(error)) from error
         try:
             run_id = store.start(
                 body.workflow_id, body.workflow_type, body.queue, body.input
