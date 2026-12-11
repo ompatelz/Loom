@@ -1,10 +1,10 @@
 # Loom
 
-**A Python workflow engine designed to pick up after a worker crash.** The design stores workflow decisions in PostgreSQL and replays them to recover progress.
+**A Python workflow engine with deterministic replay, PostgreSQL-backed worker leases, and durable waits.**
 
-[Watch the 76-second crash walkthrough (MP4)](resources/loom-recovery.mp4). It follows a real run in which one worker exits after saving an artifact and a second worker recovers the same result. To reproduce it, set `LOOM_DSN` as shown below and run `uv run --locked python -m loom.recovery_demo`.
+In the recovery demo, a worker exits after committing a mock effect. A replacement takes over after the lease expires and completes the workflow on the **second attempt** with **one persisted effect**. Set `LOOM_DSN` and run `uv run --locked python -m loom.recovery_demo` to reproduce it. [76-second walkthrough](resources/loom-recovery.mp4)
 
-**Status:** Loom supports replay, PostgreSQL persistence, bounded recovery of sequential activities, durable timers, approval signals, and a trusted-local HTTP API and CLI. The v0.1 scope also includes the invariant checker, seeded simulation, and benchmark tooling, with CI that runs lint, a format check, the full test suite, and smoke runs. The 93-test suite, including real PostgreSQL integration tests, and the manual CLI flow below passed locally on the final branch; see [Evidence and scope](#evidence-and-scope) for limits.
+**v0.1** supports sequential workflows, bounded activity retries, timers, approval signals, and a local HTTP API and CLI. A separate single-machine benchmark with mock activities measured **4.30×** the median throughput with a warm PostgreSQL connection pool and four workers. [Verification and benchmark details](docs/EVIDENCE.md)
 
 ## Run the replay milestone
 
