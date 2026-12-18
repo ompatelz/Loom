@@ -72,7 +72,7 @@ is stopped. Restart the worker to see it consume the signal and finish. Bookmark
 the run URL to reopen its history.
 
 Open [Crash recovery](http://127.0.0.1:8000/recovery) to launch a separate
-two-process document-review demo. The document name is a job label. Worker A
+two-process document-review demo. Upload a text-based PDF (up to 100 pages), UTF-8 TXT or Markdown file up to 2 MiB, or leave the picker empty for the sample. Worker A extracts text and saves a report with a word count and source checksum in the same SQLite transaction as the effect. Open the saved report from the artifact card. Worker B verifies its bytes against the stored digest. Uploaded bytes and the report are local and expire when the next demo starts or the API exits. Worker A
 commits an artifact record in a temporary SQLite store and exits with code 77.
 Worker B retries under a new lease, reuses the artifact ID and records the review.
 Inspect real process IDs, task attempts, the verified row count and the linked

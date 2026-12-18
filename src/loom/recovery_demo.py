@@ -9,12 +9,14 @@ import sys
 from contextlib import closing
 from dataclasses import asdict
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 from loom.demo import review
+from loom.documents import make_report
 from loom.recovery_monitor import record
 from loom.replay import Activity, JSONValue, canonical_json
 from loom.store import Lease, Store
@@ -32,13 +34,32 @@ def _generate(
     key = (str(lease.run_id), activity.step_id)
     with closing(sqlite3.connect(path)) as db, db:
         inserted = db.execute(
-            "INSERT INTO effects VALUES (?, ?, ?, ?) ON CONFLICT (run_id, step_id) DO NOTHING",
+            "INSERT INTO effects (run_id, step_id, request, artifact_id) VALUES (?, ?, ?, ?) ON CONFLICT (run_id, step_id) DO NOTHING",
             (*key, request, uuid4().hex),
         ).rowcount
         saved_request, artifact_id = db.execute(
             "SELECT request, artifact_id FROM effects WHERE run_id = ? AND step_id = ?",
             key,
         ).fetchone()
+        uploaded = journal is not None and (journal.parent / "upload.bin").is_file()
+        if inserted and uploaded:
+            try:
+                content = make_report(
+                    activity.arguments["document"],
+                    (journal.parent / "upload.bin").read_bytes(),
+                )
+            except Exception as error:
+                record(
+                    journal,
+                    actor,
+                    "document_error",
+                    message="Cannot extract text. Use UTF-8 text or an unencrypted text PDF of up to 100 pages.",
+                )
+                raise ValueError("Document processing failed") from error
+            db.execute(
+                "UPDATE effects SET report = ?, digest = ? WHERE artifact_id = ?",
+                (content, sha256(content).hexdigest(), artifact_id),
+            )
         if request != saved_request:
             raise ValueError("The effect key already has a different request")
 
@@ -48,6 +69,7 @@ def _generate(
         "saved" if inserted else "reused",
         artifact_id=artifact_id,
         attempt=lease.attempt,
+        has_report=uploaded,
     )
     print(
         json.dumps(
@@ -84,6 +106,15 @@ def _worker(
             attempt=lease.attempt,
             artifact_id=activity.arguments["artifact_id"],
         )
+        if journal is not None and (journal.parent / "upload.bin").is_file():
+            with closing(sqlite3.connect(path)) as db:
+                content, digest = db.execute(
+                    "SELECT report, digest FROM effects WHERE artifact_id = ?",
+                    (activity.arguments["artifact_id"],),
+                ).fetchone()
+            if sha256(content).hexdigest() != digest:
+                raise ValueError("Saved report digest mismatch")
+            record(journal, actor, "report_checked", sha256=digest, size=len(content))
         return {"reviewed": True}
 
     activities = {
@@ -112,10 +143,10 @@ def run_demo(
     review_input = {"document": document}
     run_id = store.start(queue, "review", queue, review_input)
     with TemporaryDirectory(prefix="loom-effects-") as tmp:
-        path = Path(tmp) / "effects.sqlite"
+        path = (journal.parent if journal else Path(tmp)) / "effects.sqlite"
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("""CREATE TABLE effects (run_id TEXT, step_id TEXT, request TEXT,
-                         artifact_id TEXT, PRIMARY KEY (run_id, step_id))""")
+                         artifact_id TEXT UNIQUE, report BLOB, digest TEXT, PRIMARY KEY (run_id, step_id))""")
         command = [
             sys.executable,
             "-m",

@@ -234,14 +234,12 @@
       </p>
       <form id="launch">
         <div>
-          <label for="doc">Review document</label
-          ><input
-            id="doc"
-            type="text"
-            value="quarterly-report.pdf"
-            maxlength="120"
-            required
-          />
+          <label for="doc">Upload a document</label>
+          <input id="doc" type="file" accept=".pdf,.txt,.md" />
+          <small
+            >PDF, TXT or Markdown · up to 2 MiB. Leave empty to run the
+            sample.</small
+          >
         </div>
         <button id="start" disabled>Run crash demo</button>
       </form>
@@ -270,6 +268,11 @@
             <strong id="count"></strong>
             <p id="effects"></p>
             <small id="artifact"></small>
+            <p>
+              <a id="report" target="_blank" rel="noopener" hidden
+                >Open saved report</a
+              >
+            </p>
           </article>
         </div>
         <h2>Execution trace</h2>
@@ -304,6 +307,8 @@
         crashed: "Worker A exited before acknowledgement",
         reused: "Existing artifact reused",
         reviewing: "Record review claimed",
+        report_checked: "Saved report checksum verified",
+        document_error: "Document could not be processed",
         verified: "Workflow completed and effect count verified",
         failed: "Demo failed · inspect the server log",
       };
@@ -342,6 +347,8 @@
             saved: "Effect committed",
             reused: "Reusing saved artifact",
             reviewing: "Recording review",
+            report_checked: "Verified report",
+            document_error: "Document unreadable",
           };
           put(
             "state" + letter,
@@ -385,6 +392,11 @@
               ? "Attempt 1 inserted the artifact record."
               : "Generate artifact writes to a separate SQLite store.",
         );
+        field("report").hidden = !saved?.details.has_report;
+        if (saved?.details.has_report)
+          field("report").href =
+            "/recovery/artifacts/" +
+            encodeURIComponent(saved.details.artifact_id);
         put("artifact", saved?.details.artifact_id || "");
         field("cursor").max = all.length;
         field("cursor").value = position;
@@ -422,7 +434,7 @@
             render();
           }
           field("start").disabled = submitting || snapshot.active;
-          put("error", "");
+          if (snapshot.active) put("error", "");
         } catch (e) {
           put("error", e.message + " Reconnecting.");
           field("start").disabled = true;
@@ -440,24 +452,30 @@
       };
       field("launch").onsubmit = async (e) => {
         e.preventDefault();
-        const name = field("doc").value.trim();
-        if (!name) {
-          field("doc").focus();
-          return;
-        }
+        const file = field("doc").files[0];
         submitting = true;
         field("start").disabled = true;
         try {
-          const r = await fetch("/recovery/start", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ document: name }),
-          });
+          const r = file
+            ? await fetch(
+                "/recovery/upload?filename=" + encodeURIComponent(file.name),
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/octet-stream" },
+                  body: file,
+                },
+              )
+            : await fetch("/recovery/start", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ document: "quarterly-report.pdf" }),
+              });
           if (!r.ok)
             throw Error(
               r.status === 409
                 ? "A recovery run is already active."
-                : "Could not start the recovery run.",
+                : (await r.json()).detail ||
+                    "Could not start the recovery run.",
             );
           following = true;
         } catch (err) {

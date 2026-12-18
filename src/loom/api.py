@@ -6,9 +6,11 @@ from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, field_validator
+from starlette.concurrency import run_in_threadpool
 
+from loom.documents import MAX_UPLOAD
 from loom.local_worker import DEMO_TYPE, approval_timer
 from loom.recovery_monitor import RecoveryMonitor
 from loom.replay import InvalidWorkflowInput, canonical_json
@@ -113,6 +115,43 @@ def create_app(store: Store) -> FastAPI:
     @app.get("/recovery/status")
     def recovery_status():
         return monitor.snapshot()
+
+    @app.post("/recovery/upload", status_code=202)
+    async def upload(request: Request, filename: str):
+        if request.headers.get("content-type") != "application/octet-stream":
+            raise HTTPException(415, "Use a binary upload.")
+        if not 1 <= len(filename) <= 160 or Path(filename).suffix.lower() not in {
+            ".pdf",
+            ".txt",
+            ".md",
+        }:
+            raise HTTPException(422, "Choose a PDF, TXT or Markdown document.")
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_UPLOAD:
+                raise HTTPException(413, "Choose a document no larger than 2 MiB.")
+            data.extend(chunk)
+        if not data:
+            raise HTTPException(422, "The document is empty.")
+        if not await run_in_threadpool(monitor.start, store, Path(filename).name, data):
+            raise HTTPException(409, "A recovery run is already active.")
+        return {"accepted": True}
+
+    @app.get("/recovery/artifacts/{artifact_id}")
+    def open_artifact(artifact_id: str):
+        content = monitor.artifact(artifact_id)
+        if content is None:
+            raise HTTPException(404, "Report unavailable for this run.")
+        return Response(
+            content,
+            media_type="text/plain; charset=utf-8",
+            headers={
+                "Content-Disposition": 'inline; filename="document-review.txt"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox; default-src 'none'",
+            },
+        )
 
     @app.post("/recovery/start", status_code=202)
     def recovery_start(body: RecoveryRequest):

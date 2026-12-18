@@ -35,12 +35,15 @@ class RecoveryMonitor:
         self.directory = None
         self.active = False
 
-    def start(self, store, document):
+    def start(self, store, document, data=None):
         with self.lock:
             if self.active:
                 return False
-            if self.directory is None:
-                self.directory = TemporaryDirectory(prefix="loom-monitor-")
+            if self.directory is not None:
+                self.directory.cleanup()
+            self.directory = TemporaryDirectory(prefix="loom-monitor-")
+            if data is not None:
+                (Path(self.directory.name) / "upload.bin").write_bytes(data)
             path = Path(self.directory.name) / "events.db"
             with closing(sqlite3.connect(path)) as conn, conn:
                 conn.execute(
@@ -70,6 +73,23 @@ class RecoveryMonitor:
         finally:
             with self.lock:
                 self.active = False
+
+    def artifact(self, artifact_id):
+        with self.lock:
+            if not self.directory:
+                return None
+            path = Path(self.directory.name) / "effects.sqlite"
+            if not path.is_file():
+                return None
+            with closing(sqlite3.connect(path)) as db:
+                if not db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='effects'"
+                ).fetchone():
+                    return None
+                row = db.execute(
+                    "SELECT report FROM effects WHERE artifact_id = ?", (artifact_id,)
+                ).fetchone()
+                return row[0] if row else None
 
     def snapshot(self):
         with self.lock:
