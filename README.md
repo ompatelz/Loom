@@ -65,6 +65,20 @@ Terminal 2, worker (processes tasks and fires timers; exits by itself after `--m
 uv run --locked loom worker
 ```
 
+With the API and worker running, open [the local run timeline](http://127.0.0.1:8000/).
+Choose **Start approval demo** or open an existing run by UUID. Expand an event to
+inspect its payload. **Send demo approval** records a signal even when the worker
+is stopped. Restart the worker to see it consume the signal and finish. Bookmark
+the run URL to reopen its history.
+
+Open [Crash recovery](http://127.0.0.1:8000/recovery) to launch a separate
+two-process document-review demo. Upload a text-based PDF (up to 100 pages), UTF-8 TXT or Markdown file up to 2 MiB, or leave the picker empty for the sample. Worker A extracts text and saves a report with a word count and source checksum in the same SQLite transaction as the effect. Open the saved report from the artifact card. Worker B verifies its bytes against the stored digest. Uploaded bytes and the report are local and expire when the next demo starts or the API exits. Worker A
+commits an artifact record in a temporary SQLite store and exits with code 77.
+Worker B retries under a new lease, reuses the artifact ID and records the review.
+Inspect real process IDs, task attempts, the verified row count and the linked
+PostgreSQL history. Use the event slider to revisit the crash. The observer keeps
+the latest trace until another demo starts or the API restarts.
+
 Terminal 3, client. Commands print JSON on success and print the error JSON to stderr with exit code 1 on failure:
 
 ```powershell
@@ -89,7 +103,7 @@ For `approval_demo`, an explicit `delay_seconds` must be a finite non-negative n
 
 **v0.1 supports:** sequential workflows written as Python generators, deterministic replay against recorded history, PostgreSQL-backed events, tasks, and fenced leases, bounded activity retries with crash recovery, durable timers, approval signals with client-chosen idempotency IDs, and the trusted-local HTTP API and `loom` CLI described above. The crash demo (`python -m loom.recovery_demo`) shows one worker dying after a committed effect and a replacement completing the run with one recorded effect.
 
-**Limits:** one PostgreSQL server, no authentication, and a localhost-only API, so deploy it for trusted local use only. The only workflow the CLI worker runs is `approval_demo`, and the only signal the API accepts is `approval`. A bare `loom approve` sends `null`, which completes the run with `{"approved": null}`; pass `--payload true` for an approval. Parallel branches, cancellation, heartbeats, workflow versioning, a timeline UI, and companion-project integrations are beyond v0.1.
+**Limits:** one PostgreSQL server, no authentication, and a localhost-only API, so deploy it for trusted local use only. The only workflow the CLI worker runs is `approval_demo`, and the only signal the API accepts is `approval`. A bare `loom approve` sends `null`, which completes the run with `{"approved": null}`; pass `--payload true` for an approval. Parallel branches, cancellation, heartbeats, workflow versioning, and companion-project integrations are beyond v0.1.
 
 ## Start here
 

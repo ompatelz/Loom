@@ -153,3 +153,73 @@ def test_previously_stored_invalid_approval_delay_becomes_terminal(env):
         status["outcome"]["message"]
         == "delay_seconds must be a finite non-negative number"
     )
+
+
+def test_recovery_console_runs_real_workers(schema_dsn):
+    from time import monotonic, sleep
+
+    client = TestClient(create_app(Store(schema_dsn)))
+    assert client.get("/recovery").status_code == 200
+    assert client.get("/recovery/status").json() == {"active": False, "events": []}
+    start = {"document": "quarterly-report.pdf"}
+    assert client.post("/recovery/start", json=start).status_code == 202
+    assert client.post("/recovery/start", json=start).status_code == 409
+    deadline = monotonic() + 55
+    while monotonic() < deadline:
+        snapshot = client.get("/recovery/status").json()
+        if not snapshot["active"]:
+            break
+        sleep(0.15)
+    assert not snapshot["active"]
+    events = snapshot["events"]
+    assert [row["event"] for row in events] == [
+        "submitted",
+        "queued",
+        "online",
+        "claimed",
+        "saved",
+        "crashed",
+        "online",
+        "claimed",
+        "reused",
+        "reviewing",
+        "verified",
+    ]
+    assert events[2]["pid"] != events[6]["pid"]
+    assert events[1]["details"]["document"] == start["document"]
+    assert events[5]["details"]["exit_code"] == 77
+    assert events[5]["details"]["rows"] == events[-1]["details"]["rows"] == 1
+    assert events[4]["details"]["artifact_id"] == events[8]["details"]["artifact_id"]
+    run_id = events[1]["details"]["run_id"]
+    assert client.get(f"/runs/{run_id}").json()["status"] == "completed"
+
+
+def test_uploaded_document_is_saved_once_and_verified(schema_dsn):
+    from hashlib import sha256
+    from time import monotonic, sleep
+
+    client = TestClient(create_app(Store(schema_dsn)))
+    headers = {"Content-Type": "application/octet-stream"}
+    upload = "/recovery/upload?filename=agenda.md"
+    assert client.post(upload, content=b"", headers=headers).status_code == 422
+    assert (
+        client.post(upload, content=b"x" * (2**21 + 1), headers=headers).status_code
+        == 413
+    )
+    original = b"Review agenda\nShip the first release."
+    assert client.post(upload, content=original, headers=headers).status_code == 202
+    deadline = monotonic() + 55
+    while monotonic() < deadline:
+        status = client.get("/recovery/status").json()
+        if not status["active"]:
+            break
+        sleep(0.1)
+    events = {e["event"]: e["details"] for e in status["events"]}
+    assert events["verified"]["rows"] == events["crashed"]["rows"] == 1
+    artifact = events["saved"]["artifact_id"]
+    assert artifact == events["reused"]["artifact_id"]
+    report = client.get("/recovery/artifacts/" + artifact)
+    assert report.status_code == 200
+    assert original in report.content and b"Words: 6" in report.content
+    assert events["report_checked"]["sha256"] == sha256(report.content).hexdigest()
+    assert sha256(original).hexdigest() in report.text

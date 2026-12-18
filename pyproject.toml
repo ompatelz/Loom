@@ -12,6 +12,7 @@ dependencies = [
     "fastapi>=0.166.0",
     "httpx>=0.27",
     "psycopg[binary]>=3.2,<4",
+    "pypdf>=6,<8",
     "uvicorn>=0.30",
 ]
 
@@ -30,7 +31,7 @@ loom = "loom.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-loom = ["migrations/*.sql"]
+loom = ["migrations/*.sql", "timeline.html", "recovery.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
