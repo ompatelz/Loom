@@ -15,6 +15,7 @@ from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 from loom.demo import review
+from loom.recovery_monitor import record
 from loom.replay import Activity, JSONValue, canonical_json
 from loom.store import Lease, Store
 from loom.worker import work_once
@@ -22,7 +23,11 @@ from loom.worker import work_once
 CRASH_EXIT_CODE = 77
 
 
-def _generate(path: Path, lease: Lease, activity: Activity, crash: bool) -> JSONValue:
+def _generate(
+    path: Path, lease: Lease, activity: Activity, crash: bool, journal: Path | None
+) -> JSONValue:
+    actor = "Worker A" if crash else "Worker B"
+    record(journal, actor, "claimed", task=activity.name, attempt=lease.attempt)
     request = canonical_json(activity.arguments)
     key = (str(lease.run_id), activity.step_id)
     with closing(sqlite3.connect(path)) as db, db:
@@ -37,6 +42,13 @@ def _generate(path: Path, lease: Lease, activity: Activity, crash: bool) -> JSON
         if request != saved_request:
             raise ValueError("The effect key already has a different request")
 
+    record(
+        journal,
+        actor,
+        "saved" if inserted else "reused",
+        artifact_id=artifact_id,
+        attempt=lease.attempt,
+    )
     print(
         json.dumps(
             {
@@ -52,12 +64,33 @@ def _generate(path: Path, lease: Lease, activity: Activity, crash: bool) -> JSON
     return {"artifact_id": artifact_id}
 
 
-def _worker(store: Store, queue: str, run_id: UUID, path: Path, crash: bool) -> None:
+def _worker(
+    store: Store,
+    queue: str,
+    run_id: UUID,
+    path: Path,
+    crash: bool,
+    journal: Path | None,
+) -> None:
+    actor = "Worker A" if crash else "Worker B"
+    record(journal, actor, "online", queue=queue)
+
+    def record_review(lease: Lease, activity: Activity):
+        record(
+            journal,
+            actor,
+            "reviewing",
+            task=activity.name,
+            attempt=lease.attempt,
+            artifact_id=activity.arguments["artifact_id"],
+        )
+        return {"reviewed": True}
+
     activities = {
         "generate_artifact": lambda lease, activity: _generate(
-            path, lease, activity, crash
+            path, lease, activity, crash, journal
         ),
-        "record_review": lambda _lease, _activity: {"reviewed": True},
+        "record_review": record_review,
     }
     deadline = monotonic() + 15
     while monotonic() < deadline:
@@ -71,10 +104,12 @@ def _worker(store: Store, queue: str, run_id: UUID, path: Path, crash: bool) -> 
     raise TimeoutError("Recovery demo worker did not finish before its deadline")
 
 
-def run_demo(store: Store) -> dict:
+def run_demo(
+    store: Store, *, document: str = "review-me.txt", journal: Path | None = None
+) -> dict:
     store.migrate()
     queue = f"recovery-{uuid4()}"
-    review_input = {"document": "review-me.txt"}
+    review_input = {"document": document}
     run_id = store.start(queue, "review", queue, review_input)
     with TemporaryDirectory(prefix="loom-effects-") as tmp:
         path = Path(tmp) / "effects.sqlite"
@@ -92,6 +127,9 @@ def run_demo(store: Store) -> dict:
             "--effects",
             str(path),
         ]
+        record(journal, "Application", "queued", run_id=str(run_id), document=document)
+        if journal is not None:
+            command.extend(["--journal", str(journal)])
         env = {**os.environ, "LOOM_DSN": store.dsn}
         crashed = subprocess.run(
             [*command, "--crash"], capture_output=True, text=True, timeout=20, env=env
@@ -122,6 +160,14 @@ def run_demo(store: Store) -> dict:
                 "A committed effect was missing or incorrect after the crash"
             )
 
+        record(
+            journal,
+            "Supervisor",
+            "crashed",
+            exit_code=crashed.returncode,
+            rows=len(before_effects),
+            artifact_id=first_attempt["artifact_id"],
+        )
         recovered = subprocess.run(
             command, check=True, capture_output=True, text=True, timeout=20, env=env
         )
@@ -172,13 +218,16 @@ def main() -> None:
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     parser.add_argument("--run-id", type=UUID, help=argparse.SUPPRESS)
     parser.add_argument("--effects", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--journal", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--crash", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     dsn = os.environ.get("LOOM_DSN")
     if not dsn:
         parser.error("Set LOOM_DSN to a PostgreSQL database for the demo")
     if args.worker and args.run_id and args.effects:
-        _worker(Store(dsn), args.worker, args.run_id, args.effects, args.crash)
+        _worker(
+            Store(dsn), args.worker, args.run_id, args.effects, args.crash, args.journal
+        )
     elif args.worker or args.run_id or args.effects or args.crash:
         parser.error("Invalid demo worker arguments")
     else:

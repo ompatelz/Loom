@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Recovery console · Loom</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #203533;
+        --moss: #145f50;
+        --paper: #f8f7f1;
+        --line: #ccd4ca;
+        --rust: #a13d25;
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        color: var(--ink);
+        background: var(--paper);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      header {
+        background: #193c38;
+        color: #fff;
+      }
+      nav,
+      main {
+        max-width: 1120px;
+        margin: auto;
+        padding: 16px 30px;
+      }
+      nav {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+        flex-wrap: wrap;
+      }
+      nav strong {
+        font:
+          bold 29px Georgia,
+          serif;
+        margin-right: auto;
+      }
+      nav a {
+        color: #e2ece5;
+      }
+      main {
+        padding-top: 36px;
+        padding-bottom: 60px;
+      }
+      h1,
+      h2,
+      h3 {
+        font-family: Georgia, serif;
+        font-weight: normal;
+        line-height: 1.15;
+      }
+      h1 {
+        font-size: clamp(40px, 6vw, 66px);
+        margin: 0 0 8px;
+        letter-spacing: -0.035em;
+      }
+      h2 {
+        font-size: 28px;
+        margin: 0 0 14px;
+      }
+      p {
+        margin: 5px 0 16px;
+      }
+      .intro {
+        max-width: 66ch;
+      }
+      form {
+        display: flex;
+        align-items: end;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin: 24px 0;
+      }
+      label {
+        display: block;
+        font-weight: 600;
+      }
+      input,
+      button {
+        font: inherit;
+        padding: 10px 14px;
+        border: 1px solid #778a82;
+        border-radius: 4px;
+      }
+      input[type="text"] {
+        width: min(320px, 78vw);
+      }
+      button {
+        cursor: pointer;
+        background: var(--moss);
+        color: white;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        flex-wrap: wrap;
+        border-top: 1px solid var(--line);
+        padding-top: 18px;
+      }
+      .bar h2 {
+        margin: 0;
+      }
+      .status {
+        font-weight: 650;
+        color: var(--moss);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+        margin: 14px 0 24px;
+      }
+      .card {
+        background: white;
+        border: 1px solid var(--line);
+        border-top: 4px solid #668477;
+        border-radius: 5px;
+        padding: 18px;
+      }
+      .card[data-state="crashed"] {
+        border-top-color: var(--rust);
+      }
+      .card h3 {
+        margin: 0 0 14px;
+        font-size: 24px;
+      }
+      .card strong {
+        display: block;
+        font-size: 20px;
+      }
+      .card small,
+      code {
+        font:
+          13px/1.5 Consolas,
+          monospace;
+        overflow-wrap: anywhere;
+      }
+      .card p {
+        margin: 8px 0;
+      }
+      .controls {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+        margin: 12px 0;
+      }
+      .controls input {
+        flex: 1;
+        min-width: 100px;
+        accent-color: var(--moss);
+      }
+      ol {
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        display: grid;
+        grid-template-columns: 9em minmax(0, 1fr);
+        gap: 10px;
+        padding: 10px 0;
+        border-top: 1px solid var(--line);
+      }
+      time {
+        font:
+          14px/1.6 Consolas,
+          monospace;
+        color: #496059;
+      }
+      li b {
+        display: block;
+      }
+      #error {
+        color: var(--rust);
+      }
+      a {
+        color: var(--moss);
+      }
+      [hidden] {
+        display: none !important;
+      }
+      :focus-visible {
+        outline: 3px solid #a96018;
+        outline-offset: 2px;
+      }
+      @media (max-width: 680px) {
+        nav,
+        main {
+          padding-left: 16px;
+          padding-right: 16px;
+        }
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        .card {
+          padding: 12px;
+        }
+        li {
+          grid-template-columns: 6em 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <strong>Loom</strong><a href="/">Run timeline</a
+        ><span aria-current="page">Crash recovery</span>
+      </nav>
+    </header>
+    <main>
+      <h1>Crash recovery</h1>
+      <p class="intro">
+        Follow a document review through a worker crash. One worker saves the
+        artifact record and exits before acknowledging the task. Its replacement
+        retries the same work.
+      </p>
+      <form id="launch">
+        <div>
+          <label for="doc">Review document</label
+          ><input
+            id="doc"
+            type="text"
+            value="quarterly-report.pdf"
+            maxlength="120"
+            required
+          />
+        </div>
+        <button id="start" disabled>Run crash demo</button>
+      </form>
+      <p id="error" role="alert"></p>
+      <section id="console" hidden>
+        <div class="bar">
+          <h2 id="job"></h2>
+          <span class="status" id="status" role="status"></span>
+        </div>
+        <a id="runLink" hidden>Open workflow history</a>
+        <div class="grid">
+          <article class="card" id="cardA">
+            <h3>Worker A</h3>
+            <strong id="stateA"></strong>
+            <p id="taskA"></p>
+            <small id="pidA"></small>
+          </article>
+          <article class="card">
+            <h3>Worker B</h3>
+            <strong id="stateB"></strong>
+            <p id="taskB"></p>
+            <small id="pidB"></small>
+          </article>
+          <article class="card">
+            <h3>Artifact store</h3>
+            <strong id="count"></strong>
+            <p id="effects"></p>
+            <small id="artifact"></small>
+          </article>
+        </div>
+        <h2>Execution trace</h2>
+        <div class="controls">
+          <label for="cursor">Inspect event</label
+          ><input type="range" id="cursor" min="1" value="1" /><output
+            id="position"
+            for="cursor"
+          ></output
+          ><button id="latest">Latest</button>
+        </div>
+        <ol id="trace"></ol>
+      </section>
+    </main>
+    <script>
+      "use strict";
+      const field = (id) => document.getElementById(id);
+      const put = (id, value) => {
+        field(id).textContent = value;
+      };
+      let snapshot = { active: false, events: [] },
+        following = true,
+        position = 0,
+        submitting = false,
+        signature = "";
+      const titles = {
+        submitted: "Document submitted",
+        queued: "Workflow queued",
+        online: "Worker process started",
+        claimed: "Generate artifact claimed",
+        saved: "Artifact record committed",
+        crashed: "Worker A exited before acknowledgement",
+        reused: "Existing artifact reused",
+        reviewing: "Record review claimed",
+        verified: "Workflow completed and effect count verified",
+        failed: "Demo failed · inspect the server log",
+      };
+      function render() {
+        const all = snapshot.events;
+        field("console").hidden = !all.length;
+        field("start").disabled = submitting || snapshot.active;
+        if (!all.length) return;
+        position = following ? all.length : Math.min(position, all.length);
+        const events = all.slice(0, position);
+        const last = events.at(-1);
+        const find = (kind) => events.find((row) => row.event === kind);
+        const saved = find("saved"),
+          crash = find("crashed"),
+          verified = find("verified");
+        put("job", events[0].details.document);
+        put(
+          "status",
+          !following && position < all.length
+            ? "Inspecting earlier event"
+            : titles[last.event],
+        );
+        const queued = find("queued");
+        field("runLink").hidden = !queued;
+        if (queued)
+          field("runLink").href =
+            "/?run=" + encodeURIComponent(queued.details.run_id);
+        for (const letter of ["A", "B"]) {
+          const event = events
+            .filter((row) => row.actor === "Worker " + letter)
+            .at(-1);
+          const dead = letter === "A" && crash;
+          const states = {
+            online: "Polling queue",
+            claimed: "Generating artifact",
+            saved: "Effect committed",
+            reused: "Reusing saved artifact",
+            reviewing: "Recording review",
+          };
+          put(
+            "state" + letter,
+            dead
+              ? "Exited · code " + crash.details.exit_code
+              : letter === "B" && verified
+                ? "Completed"
+                : event
+                  ? states[event.event]
+                  : "Pending",
+          );
+          put(
+            "task" + letter,
+            dead
+              ? "Generate artifact · attempt 1"
+              : event?.event === "reviewing"
+                ? "Record review · attempt " + event.details.attempt
+                : event?.details.attempt
+                  ? "Generate artifact · attempt " + event.details.attempt
+                  : event?.event === "online" && letter === "B"
+                    ? "Waiting to claim the abandoned task"
+                    : "",
+          );
+          put("pid" + letter, event ? "Process " + event.pid : "");
+        }
+        field("cardA").dataset.state = crash ? "crashed" : "";
+        const rows = verified?.details.rows ?? crash?.details.rows;
+        put(
+          "count",
+          rows !== undefined
+            ? rows + " saved record"
+            : saved
+              ? "Insert committed"
+              : "Awaiting write",
+        );
+        put(
+          "effects",
+          find("reused")
+            ? "Attempt 2 returned the original artifact ID."
+            : saved
+              ? "Attempt 1 inserted the artifact record."
+              : "Generate artifact writes to a separate SQLite store.",
+        );
+        put("artifact", saved?.details.artifact_id || "");
+        field("cursor").max = all.length;
+        field("cursor").value = position;
+        put("position", position + " / " + all.length);
+        field("latest").disabled = following;
+        const fragment = document.createDocumentFragment();
+        for (const row of events) {
+          const li = document.createElement("li"),
+            time = document.createElement("time"),
+            body = document.createElement("div"),
+            title = document.createElement("b"),
+            detail = document.createElement("code");
+          time.dateTime = row.at;
+          time.textContent = new Date(row.at).toLocaleTimeString();
+          title.textContent = row.actor + " · " + titles[row.event];
+          detail.textContent = Object.entries(row.details)
+            .map(([k, v]) => k + "=" + v)
+            .join("   ");
+          body.append(title, detail);
+          li.append(time, body);
+          fragment.append(li);
+        }
+        field("trace").replaceChildren(fragment);
+      }
+      async function poll() {
+        try {
+          const r = await fetch("/recovery/status", { cache: "no-store" });
+          if (!r.ok) throw Error("Cannot read recovery status.");
+          const next = await r.json(),
+            key = JSON.stringify(next);
+          if (next.events[0]?.at !== snapshot.events[0]?.at) following = true;
+          snapshot = next;
+          if (key !== signature) {
+            signature = key;
+            render();
+          }
+          field("start").disabled = submitting || snapshot.active;
+          put("error", "");
+        } catch (e) {
+          put("error", e.message + " Reconnecting.");
+          field("start").disabled = true;
+        }
+        setTimeout(poll, 650);
+      }
+      field("cursor").oninput = (e) => {
+        following = false;
+        position = Number(e.target.value);
+        render();
+      };
+      field("latest").onclick = () => {
+        following = true;
+        render();
+      };
+      field("launch").onsubmit = async (e) => {
+        e.preventDefault();
+        const name = field("doc").value.trim();
+        if (!name) {
+          field("doc").focus();
+          return;
+        }
+        submitting = true;
+        field("start").disabled = true;
+        try {
+          const r = await fetch("/recovery/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ document: name }),
+          });
+          if (!r.ok)
+            throw Error(
+              r.status === 409
+                ? "A recovery run is already active."
+                : "Could not start the recovery run.",
+            );
+          following = true;
+        } catch (err) {
+          put("error", err.message);
+        } finally {
+          submitting = false;
+        }
+      };
+      poll();
+    </script>
+  </body>
+</html>

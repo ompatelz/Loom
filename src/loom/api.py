@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from loom.local_worker import DEMO_TYPE, approval_timer
+from loom.recovery_monitor import RecoveryMonitor
 from loom.replay import InvalidWorkflowInput, canonical_json
 from loom.store import Conflict, RecordedEvent, Store
 
@@ -46,6 +47,10 @@ class StartRequest(BaseModel):
     input: Any = None
 
     _check_input = field_validator("input")(json_value)
+
+
+class RecoveryRequest(BaseModel):
+    document: str = Field(min_length=1, max_length=120, pattern=r"\S")
 
 
 class SignalRequest(BaseModel):
@@ -96,6 +101,24 @@ def create_app(store: Store) -> FastAPI:
         return FileResponse(
             Path(__file__).with_name("timeline.html"), media_type="text/html"
         )
+
+    monitor = RecoveryMonitor()
+
+    @app.get("/recovery", response_class=FileResponse, include_in_schema=False)
+    def recovery_page() -> FileResponse:
+        return FileResponse(
+            Path(__file__).with_name("recovery.html"), media_type="text/html"
+        )
+
+    @app.get("/recovery/status")
+    def recovery_status():
+        return monitor.snapshot()
+
+    @app.post("/recovery/start", status_code=202)
+    def recovery_start(body: RecoveryRequest):
+        if not monitor.start(store, body.document):
+            raise HTTPException(409, "A recovery run is already active.")
+        return {"accepted": True}
 
     @app.exception_handler(RequestValidationError)
     def invalid(_: Request, error: RequestValidationError) -> JSONResponse:

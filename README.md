@@ -71,6 +71,14 @@ inspect its payload. **Send demo approval** records a signal even when the worke
 is stopped. Restart the worker to see it consume the signal and finish. Bookmark
 the run URL to reopen its history.
 
+Open [Crash recovery](http://127.0.0.1:8000/recovery) to launch a separate
+two-process document-review demo. The document name is a job label. Worker A
+commits an artifact record in a temporary SQLite store and exits with code 77.
+Worker B retries under a new lease, reuses the artifact ID and records the review.
+Inspect real process IDs, task attempts, the verified row count and the linked
+PostgreSQL history. Use the event slider to revisit the crash. The observer keeps
+the latest trace until another demo starts or the API restarts.
+
 Terminal 3, client. Commands print JSON on success and print the error JSON to stderr with exit code 1 on failure:
 
 ```powershell
