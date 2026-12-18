@@ -1,11 +1,12 @@
 """Trusted-local HTTP API for starting, inspecting and signalling runs."""
 
+from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from loom.local_worker import DEMO_TYPE, approval_timer
@@ -89,6 +90,12 @@ def describe(run_id: UUID, history: list[RecordedEvent]) -> dict[str, Any]:
 
 def create_app(store: Store) -> FastAPI:
     app = FastAPI(title="Loom", version="0.1.0")
+
+    @app.get("/", response_class=FileResponse, include_in_schema=False)
+    def timeline() -> FileResponse:
+        return FileResponse(
+            Path(__file__).with_name("timeline.html"), media_type="text/html"
+        )
 
     @app.exception_handler(RequestValidationError)
     def invalid(_: Request, error: RequestValidationError) -> JSONResponse:

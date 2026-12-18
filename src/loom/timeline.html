@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Run timeline · Loom</title>
+<style>
+:root{font:16px/1.5 system-ui,sans-serif;color:#212f31;background:#f6f5ef}
+*{box-sizing:border-box}body{margin:0}header{background:#193c38;color:#f7f6ed;padding:18px max(6vw,24px);display:flex;gap:18px;align-items:baseline}header b{font: bold 29px Georgia,serif}header span{color:#cad9cf}main{margin:52px auto;max-width:900px;padding:0 24px}
+h1,h2{font-family:Georgia,serif;font-weight:normal}h1{font-size:clamp(36px,6vw,60px);line-height:1.05;margin:0 0 24px}h2{font-size:26px;margin:32px 0 12px}form,.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}label{display:block;margin:22px 0 5px}input,button{font:inherit;border:1px solid #71817a;border-radius:5px;padding:9px 14px}input{flex:1;min-width:0}button{cursor:pointer;background:#fff;color:#193c38}button.primary{background:#225848;color:white}button:disabled{opacity:.55;cursor:default}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #a45c15;outline-offset:2px}
+section{margin-top:28px;border-top:1px solid #bac6bd}ol{list-style:none;padding:0}li{border-left:2px solid #8aaa98;padding:0 0 18px 17px;margin-left:4px}summary{cursor:pointer}code,pre{font:14px/1.5 Consolas,monospace;overflow-wrap:anywhere}pre{white-space:pre-wrap;padding:12px;background:#e8ede6}#error{color:#8b3328}#state{color:#225848;font-weight:600}
+</style>
+</head>
+<body><header><b>Loom</b><span>Workflow observer</span></header><main>
+<h1>Run timeline</h1>
+<button class="primary" id="start">Start approval demo</button>
+<label for="lookup">Open an existing run by ID</label>
+<form id="open"><input id="lookup" required placeholder="Run UUID" autocomplete="off"><button>Open run</button></form>
+<p id="error" role="alert"></p>
+<section id="panel" hidden><h2 id="state" role="status"></h2><code id="identity"></code>
+<p id="context"></p><button id="approve" hidden>Send demo approval</button>
+<h2>Event history</h2><ol id="events"></ol></section>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const terminal = new Set(["completed","failed","replay_error"]);
+const labels = {started:"Workflow started",timer_scheduled:"Timer scheduled",timer_fired:"Timer fired",signal_wait_scheduled:"Waiting for approval",signal_received:"Signal received",signal_consumed:"Signal consumed",completed:"Workflow completed"};
+let current = "", timer, generation = 0, lastSequence = 0;
+async function api(path, body) {
+  const options = body ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)} : {};
+  const response = await fetch(path,{...options,cache:"no-store"});
+  if (!response.ok) {
+    const data = await response.json();
+    throw new Error(typeof data.detail === "string" ? data.detail : "Request rejected ("+response.status+").");
+  }
+  return response.json();
+}
+function appendEvent(event) {
+  const item = document.createElement("li"), details = document.createElement("details");
+  const title = document.createElement("summary"), payload = document.createElement("pre");
+  title.textContent = "#"+event.sequence+"  "+(labels[event.kind] || event.kind.replaceAll("_"," "));
+  payload.textContent = JSON.stringify(event.payload,null,2);
+  details.append(title,payload); item.append(details); el("events").append(item);
+}
+async function refresh(ticket) {
+  if (ticket !== generation) return;
+  let done = false;
+  try {
+    const path = "/runs/"+encodeURIComponent(current);
+    const [run,history] = await Promise.all([api(path),api(path+"/history")]);
+    if (ticket !== generation) return;
+    if (history.events.at(-1)?.sequence !== run.last_sequence) return;
+    for (const event of history.events) if (event.sequence > lastSequence) appendEvent(event);
+    lastSequence = run.last_sequence;
+    done = terminal.has(run.status);
+    el("state").textContent = run.status === "waiting" ? "Waiting for "+(run.waiting_for?.name || run.waiting_for?.type || "worker") : run.status.replaceAll("_"," ");
+    const received = history.events.some(e => e.kind === "signal_received" && e.payload.name === "approval");
+    el("context").textContent = done ? "Outcome · "+JSON.stringify(run.outcome) : received ? "Approval received. Follow the history to see when the worker consumes it." : "Updates every second while the run is active.";
+    el("approve").hidden = done || received;
+    el("error").textContent = "";
+  } catch (err) {
+    if (ticket === generation) el("error").textContent = err.message+" Checking again in a second.";
+  } finally {
+    if (!done && ticket === generation) timer = setTimeout(()=>refresh(ticket),1000);
+  }
+}
+function openRun(id) {
+  clearTimeout(timer); current=id; generation++; lastSequence=0;
+  const url=new URL(location.href); url.searchParams.set("run",id); window.history.replaceState(null,"",url);
+  el("lookup").value=id; el("identity").textContent=id; el("events").replaceChildren();
+  el("panel").hidden=false; el("approve").hidden=true; el("state").textContent="Loading run";
+  el("error").textContent=""; el("context").textContent=""; refresh(generation);
+}
+el("open").onsubmit = e => { e.preventDefault(); const id=el("lookup").value.trim();
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {el("error").textContent="Enter a valid run UUID."; return;}
+  openRun(id);
+};
+el("start").onclick = async () => {
+  el("start").disabled=true;
+  try {
+    const key=sessionStorage.getItem("loom.pendingStart") || crypto.randomUUID();
+    sessionStorage.setItem("loom.pendingStart",key);
+    const result=await api("/runs",{workflow_id:key,workflow_type:"approval_demo",input:{delay_seconds:5}});
+    sessionStorage.removeItem("loom.pendingStart"); openRun(result.run_id);
+  } catch(err){el("error").textContent=err.message;} finally{el("start").disabled=false;}
+};
+el("approve").onclick = async () => {
+  const id=current; el("approve").disabled=true;
+  try {await api("/runs/"+encodeURIComponent(id)+"/signals/approval",{signal_id:"timeline-approval",payload:true});}
+  catch(err){if(id===current) el("error").textContent=err.message;} finally{el("approve").disabled=false;}
+};
+const initial=new URLSearchParams(location.search).get("run");
+if(initial){el("lookup").value=initial;el("open").requestSubmit();}
+</script></body></html>

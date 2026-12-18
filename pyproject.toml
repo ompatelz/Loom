@@ -30,7 +30,7 @@ loom = "loom.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-loom = ["migrations/*.sql"]
+loom = ["migrations/*.sql", "timeline.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

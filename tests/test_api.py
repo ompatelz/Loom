@@ -47,6 +47,13 @@ def client(store):
 START = {"workflow_id": "w1", "workflow_type": "review", "input": {"a": 1}}
 
 
+def test_timeline_page(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "Start approval demo" in response.text
+
+
 def test_start_describe_and_history(client):
     run_id = client.post("/runs", json=START).json()["run_id"]
     assert client.get(f"/runs/{run_id}").json() == {

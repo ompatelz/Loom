@@ -65,6 +65,12 @@ Terminal 2, worker (processes tasks and fires timers; exits by itself after `--m
 uv run --locked loom worker
 ```
 
+With the API and worker running, open [the local run timeline](http://127.0.0.1:8000/).
+Choose **Start approval demo** or open an existing run by UUID. Expand an event to
+inspect its payload. **Send demo approval** records a signal even when the worker
+is stopped. Restart the worker to see it consume the signal and finish. Bookmark
+the run URL to reopen its history.
+
 Terminal 3, client. Commands print JSON on success and print the error JSON to stderr with exit code 1 on failure:
 
 ```powershell
@@ -89,7 +95,7 @@ For `approval_demo`, an explicit `delay_seconds` must be a finite non-negative n
 
 **v0.1 supports:** sequential workflows written as Python generators, deterministic replay against recorded history, PostgreSQL-backed events, tasks, and fenced leases, bounded activity retries with crash recovery, durable timers, approval signals with client-chosen idempotency IDs, and the trusted-local HTTP API and `loom` CLI described above. The crash demo (`python -m loom.recovery_demo`) shows one worker dying after a committed effect and a replacement completing the run with one recorded effect.
 
-**Limits:** one PostgreSQL server, no authentication, and a localhost-only API, so deploy it for trusted local use only. The only workflow the CLI worker runs is `approval_demo`, and the only signal the API accepts is `approval`. A bare `loom approve` sends `null`, which completes the run with `{"approved": null}`; pass `--payload true` for an approval. Parallel branches, cancellation, heartbeats, workflow versioning, a timeline UI, and companion-project integrations are beyond v0.1.
+**Limits:** one PostgreSQL server, no authentication, and a localhost-only API, so deploy it for trusted local use only. The only workflow the CLI worker runs is `approval_demo`, and the only signal the API accepts is `approval`. A bare `loom approve` sends `null`, which completes the run with `{"approved": null}`; pass `--payload true` for an approval. Parallel branches, cancellation, heartbeats, workflow versioning, and companion-project integrations are beyond v0.1.
 
 ## Start here
 
