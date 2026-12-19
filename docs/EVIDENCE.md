@@ -38,8 +38,9 @@ CI uses `postgres:17` as a service on `ubuntu-latest`; **CI has not been run yet
 Set `LOOM_DSN` and `LOOM_TEST_DSN` to the PostgreSQL DSN first.
 
 - `uv run ruff check .` — clean.
-- `uv run pytest -q -rs` — **53 passed, 0 skipped, 100.7 s** (includes the worker-restart
-  and timer-restart subprocess tests).
+- `uv run pytest -q -rs` — **117 passed, 0 skipped, 181 s** against PostgreSQL 17.5 (re-run on
+  the current tree; includes the worker-restart, timer-restart, HTTP/CLI and recovery-console
+  tests). Without `LOOM_TEST_DSN`: 71 passed, 46 skipped.
 - `uv run python -m loom.recovery_demo` — passes.
 
 Seeded scenarios, 6 workflows each (two activities per workflow, 3 attempts per
