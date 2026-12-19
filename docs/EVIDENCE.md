@@ -38,9 +38,13 @@ CI uses `postgres:17` as a service on `ubuntu-latest`; CI runs on every push and
 Set `LOOM_DSN` and `LOOM_TEST_DSN` to the PostgreSQL DSN first.
 
 - `uv run ruff check .` — clean.
-- `uv run pytest -q -rs` — **117 passed, 0 skipped, 181 s** against PostgreSQL 17.5 (re-run on
-  the current tree; includes the worker-restart, timer-restart, HTTP/CLI and recovery-console
-  tests). Without `LOOM_TEST_DSN`: 71 passed, 46 skipped.
+- `uv run pytest -q -rs` — 141 tests against PostgreSQL 17.5 (includes the worker-restart,
+  timer-restart, HTTP/CLI and recovery-console tests): 140 passed, 1 failed, ~265 s. The failure was
+  `test_simulation.py::test_scenario_matches_model_and_invariants` (a model mismatch) on a loaded
+  machine and passed on rerun (3 passed, 65 s). The simulation uses 1 s leases, so a CPU-starved
+  worker can lose its lease mid-activity, spend extra attempts and end `failed` where the model
+  predicts `completed`; this reproduced with eight busy-loop processes running alongside.
+  Without `LOOM_TEST_DSN`: 93 passed, 48 skipped.
 - `uv run python -m loom.recovery_demo` — passes.
 
 Seeded scenarios, 6 workflows each (two activities per workflow, 3 attempts per

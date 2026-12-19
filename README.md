@@ -38,7 +38,7 @@ With `LOOM_DSN` still set, run `uv run --locked python -m loom.recovery_demo`. T
 
 ## Try the approval workflow (API, worker, client)
 
-The demo workflow `approval_demo` waits for a timer (2 seconds by default), then for an `approval` signal, and completes with the approval payload. It needs PostgreSQL and three PowerShell terminals in the Loom folder. The API has no authentication and binds to `127.0.0.1`; it is for trusted local use only. It answers 421 to a Host header other than `127.0.0.1`, `localhost` or `[::1]` (a guard against DNS rebinding), rejects run and signal bodies over 1 MiB with 413, and sets no CORS headers, so other web pages cannot call it. `loom serve --host` accepts another address, prints a warning, and then accepts any Host header; add authentication before exposing it.
+The demo workflow `approval_demo` waits for a timer (2 seconds by default), then for an `approval` signal, and completes with the approval payload. It needs PostgreSQL and three PowerShell terminals in the Loom folder. The API has no authentication and binds to `127.0.0.1`; it is for trusted local use only. It answers 421 to a Host header other than `127.0.0.1`, `localhost` or `[::1]` (a guard against DNS rebinding), rejects JSON request bodies over 1 MiB with 413, and sets no CORS headers, so other web pages cannot call it. `loom serve --host` accepts another address, prints a warning, and then accepts any Host header; add authentication before exposing it.
 
 Database, once (reuse the container from the previous section):
 
