@@ -31,7 +31,7 @@ async function api(path, body) {
   const response = await fetch(path,{...options,cache:"no-store"});
   if (!response.ok) {
     const data = await response.json();
-    throw new Error(typeof data.detail === "string" ? data.detail : "Request rejected ("+response.status+").");
+    throw Object.assign(new Error(typeof data.detail === "string" ? data.detail : "Request rejected ("+response.status+")."),{status:response.status});
   }
   return response.json();
 }
@@ -59,7 +59,11 @@ async function refresh(ticket) {
     el("approve").hidden = done || received;
     el("error").textContent = "";
   } catch (err) {
-    if (ticket === generation) el("error").textContent = err.message+" Checking again in a second.";
+    if (ticket === generation) {
+      done = err.status === 404; // an unknown run will not appear by waiting
+      el("error").textContent = err.message+(done ? "" : " Checking again in a second.");
+      if (done) el("panel").hidden = true;
+    }
   } finally {
     if (!done && ticket === generation) timer = setTimeout(()=>refresh(ticket),1000);
   }
