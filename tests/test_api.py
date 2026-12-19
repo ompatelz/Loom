@@ -353,3 +353,15 @@ def test_server_errors_do_not_leak_internals(store):
     )
     response = broken.get(f"/runs/{uuid4()}")
     assert response.status_code == 500 and "hunter2" not in response.text
+
+
+def test_recovery_start_body_is_capped_too(client):
+    body = b'{"document":"' + b"x" * MAX_BODY + b'"}'
+    response = client.post(
+        "/recovery/start", content=body, headers={"content-type": "application/json"}
+    )
+    assert response.status_code == 413
+
+
+def test_fully_qualified_localhost_is_accepted(client):
+    assert client.get("/", headers={"host": "localhost.:8000"}).status_code == 200

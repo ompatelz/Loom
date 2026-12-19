@@ -36,9 +36,11 @@ CLOSES = {
 
 TOO_LARGE = "Send a request body no larger than 1 MiB."
 
-MAX_BODY = 1024 * 1024  # run and signal JSON bodies; uploads have their own limit
+MAX_BODY = (
+    1024 * 1024
+)  # JSON bodies (runs, signals, demo start); uploads have their own
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
-_LIMITED = re.compile(r"/runs(/[^/]+/signals/[^/]+)?")
+_LIMITED = re.compile(r"/(runs(/[^/]+/signals/[^/]+)?|recovery/start)")
 _SECURITY_HEADERS = (
     (b"x-frame-options", b"DENY"),
     (b"x-content-type-options", b"nosniff"),
@@ -47,10 +49,10 @@ _SECURITY_HEADERS = (
 
 
 class LocalGuard:
-    """Reject foreign Host headers (DNS rebinding) and oversized run/signal bodies.
+    """Reject foreign Host headers (DNS rebinding) and oversized JSON bodies.
 
     Sends anti-framing headers. The body is counted as it streams, so an
-    oversized upload is cut off at the limit instead of buffered.
+    oversized body is cut off at the limit instead of buffered.
     """
 
     def __init__(self, app: ASGIApp, hosts: Iterable[str] | None) -> None:
@@ -63,7 +65,9 @@ class LocalGuard:
         headers = dict(scope["headers"])
         host = headers.get(b"host", b"").decode("latin-1").lower()
         host = (
-            host[: host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
+            host[: host.find("]") + 1]
+            if host.startswith("[")
+            else host.split(":")[0].rstrip(".")
         )
         if self.hosts is not None and host not in self.hosts:
             return await self._reply(send, 421, "Unrecognized Host header.")
