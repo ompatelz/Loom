@@ -11,7 +11,7 @@ from loom.cli import main
 
 @pytest.fixture
 def run(capsys):
-    client = TestClient(create_app(FakeStore()))
+    client = TestClient(create_app(FakeStore()), base_url="http://127.0.0.1")
 
     def invoke(*argv):
         code = main(list(argv), client)

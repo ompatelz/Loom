@@ -45,12 +45,20 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> i
             parser.error("Set --dsn or LOOM_DSN")
         import uvicorn
 
-        from loom.api import create_app
+        from loom.api import LOCAL_HOSTS, create_app
         from loom.store import Store
 
         store = Store(args.dsn)
         store.migrate()
-        uvicorn.run(create_app(store), host=args.host, port=args.port)
+        local = args.host in ("127.0.0.1", "localhost", "::1")
+        if not local:
+            print(
+                f"warning: {args.host} is reachable from other machines and Loom has no authentication",
+                file=sys.stderr,
+            )
+        # Off loopback, the Host check cannot know the public names, so it is disabled.
+        app = create_app(store, allowed_hosts=LOCAL_HOSTS if local else None)
+        uvicorn.run(app, host=args.host, port=args.port)
         return 0
 
     if args.command == "worker":

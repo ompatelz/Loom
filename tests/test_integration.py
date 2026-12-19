@@ -38,7 +38,7 @@ def schema_dsn():
 def env(schema_dsn, capsys):
     store = Store(schema_dsn)
     store.migrate()
-    client = TestClient(create_app(store))
+    client = TestClient(create_app(store), base_url="http://127.0.0.1")
 
     def cli(*argv):
         code = main(list(argv), client)
@@ -161,7 +161,7 @@ def test_previously_stored_invalid_approval_delay_becomes_terminal(env):
 def test_recovery_console_runs_real_workers(schema_dsn):
     from time import monotonic, sleep
 
-    client = TestClient(create_app(Store(schema_dsn)))
+    client = TestClient(create_app(Store(schema_dsn)), base_url="http://127.0.0.1")
     assert client.get("/recovery").status_code == 200
     assert client.get("/recovery/status").json() == {"active": False, "events": []}
     start = {"document": "quarterly-report.pdf"}
@@ -201,7 +201,7 @@ def test_uploaded_document_is_saved_once_and_verified(schema_dsn):
     from hashlib import sha256
     from time import monotonic, sleep
 
-    client = TestClient(create_app(Store(schema_dsn)))
+    client = TestClient(create_app(Store(schema_dsn)), base_url="http://127.0.0.1")
     headers = {"Content-Type": "application/octet-stream"}
     upload = "/recovery/upload?filename=agenda.md"
     assert client.post(upload, content=b"", headers=headers).status_code == 422

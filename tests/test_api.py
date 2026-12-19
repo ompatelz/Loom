@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from loom.api import create_app, describe
+from loom.api import MAX_BODY, create_app, describe
 from loom.store import Conflict, RecordedEvent
 
 
@@ -41,7 +41,7 @@ def store():
 
 @pytest.fixture
 def client(store):
-    return TestClient(create_app(store))
+    return TestClient(create_app(store), base_url="http://127.0.0.1")
 
 
 START = {"workflow_id": "w1", "workflow_type": "review", "input": {"a": 1}}
@@ -270,3 +270,86 @@ def test_deeply_nested_input_is_422_and_shallow_input_is_readable(client):
         ).status_code
         == 422
     )
+
+
+def _signal_path(client):
+    rid = client.post("/runs", json=START).json()["run_id"]
+    return f"/runs/{rid}/signals/approval"
+
+
+def _json_of(size):
+    return (
+        b'{"workflow_id":"big","workflow_type":"review","input":"' + b"x" * size + b'"}'
+    )
+
+
+def test_body_at_the_limit_is_accepted_and_one_byte_over_is_413(client, store):
+    json_headers = {"content-type": "application/json"}
+    overhead = len(_json_of(0))
+    ok = client.post(
+        "/runs", content=_json_of(MAX_BODY - overhead), headers=json_headers
+    )
+    assert ok.status_code == 200
+    over = client.post(
+        "/runs", content=_json_of(MAX_BODY - overhead + 1), headers=json_headers
+    )
+    assert over.status_code == 413 and "1 MiB" in over.json()["detail"]
+    assert "big" not in store.ids or len(store.ids) == 1
+
+
+def test_signal_body_over_the_limit_is_413(client, store):
+    path = _signal_path(client)
+    body = b'{"signal_id":"s","payload":"' + b"x" * MAX_BODY + b'"}'
+    response = client.post(
+        path, content=body, headers={"content-type": "application/json"}
+    )
+    assert response.status_code == 413 and store.signals == []
+
+
+def test_chunked_body_is_cut_off_without_a_content_length(client, store):
+    def chunks():  # no Content-Length: only the streaming count can stop it
+        yield b'{"workflow_id":"c","workflow_type":"review","input":"'
+        for _ in range(3 * MAX_BODY // 65536):
+            yield b"x" * 65536
+        yield b'"}'
+
+    response = client.post(
+        "/runs", content=chunks(), headers={"content-type": "application/json"}
+    )
+    assert response.status_code == 413 and "c" not in store.ids
+
+
+def test_foreign_host_header_is_rejected(client):
+    assert client.get("/", headers={"host": "evil.example"}).status_code == 421
+    assert client.get("/", headers={"host": "evil.example:8000"}).status_code == 421
+    for host in ("localhost:8000", "127.0.0.1:8000", "[::1]:8000", "LOCALHOST"):
+        assert client.get("/", headers={"host": host}).status_code == 200
+
+
+def test_allowed_hosts_none_disables_the_host_check(store):
+    open_client = TestClient(create_app(store, allowed_hosts=None))
+    assert open_client.get("/").status_code == 200
+
+
+def test_pages_and_errors_forbid_framing(client):
+    for response in (
+        client.get("/"),
+        client.get("/recovery"),
+        client.get("/runs/nope"),
+    ):
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["x-content-type-options"] == "nosniff"
+    rejected = client.get("/", headers={"host": "evil.example"})
+    assert rejected.headers["x-frame-options"] == "DENY"
+
+
+def test_server_errors_do_not_leak_internals(store):
+    class Broken(FakeStore):
+        def history(self, run_id):
+            raise RuntimeError("password=hunter2 host=db.internal")
+
+    broken = TestClient(
+        create_app(Broken()), base_url="http://127.0.0.1", raise_server_exceptions=False
+    )
+    response = broken.get(f"/runs/{uuid4()}")
+    assert response.status_code == 500 and "hunter2" not in response.text
