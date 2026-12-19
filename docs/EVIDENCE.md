@@ -32,7 +32,7 @@ those are covered by `tests/test_waits.py` and `tests/test_invariants_postgres.p
 ## Environment
 Windows 11 (10.0.26300), Python 3.12.9, psycopg 3.3.9, PostgreSQL 17.5 on
 127.0.0.1:55439, uv 0.12.7. Scope: local, single machine, isolated schema per run.
-CI uses `postgres:17` as a service on `ubuntu-latest`; **CI has not been run yet**.
+CI uses `postgres:17` as a service on `ubuntu-latest`; CI runs on every push and pull request; the latest `main` run (#11, 2026-12-18) passed.
 
 ## Commands and results
 Set `LOOM_DSN` and `LOOM_TEST_DSN` to the PostgreSQL DSN first.
