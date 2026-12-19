@@ -11,6 +11,11 @@ type JSONValue = (
 )
 
 
+# PostgreSQL rejects `make_interval` for far larger values, which would make the
+# timer's decision task fail on every attempt.
+MAX_TIMER_SECONDS = 100 * 365 * 24 * 3600
+
+
 @dataclass(frozen=True, slots=True)
 class Activity:
     step_id: str
@@ -29,9 +34,11 @@ class Timer:
         if (
             isinstance(self.seconds, bool)
             or not isinstance(self.seconds, int | float)
-            or not 0 <= self.seconds < float("inf")
+            or not 0 <= self.seconds <= MAX_TIMER_SECONDS
         ):
-            raise ValueError("Timer seconds must be a finite non-negative number")
+            raise ValueError(
+                "Timer seconds must be a finite non-negative number of at most 100 years"
+            )
 
 
 @dataclass(frozen=True, slots=True)

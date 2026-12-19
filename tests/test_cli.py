@@ -11,7 +11,7 @@ from loom.cli import main
 
 @pytest.fixture
 def run(capsys):
-    client = TestClient(create_app(FakeStore()))
+    client = TestClient(create_app(FakeStore()), base_url="http://127.0.0.1")
 
     def invoke(*argv):
         code = main(list(argv), client)
@@ -70,3 +70,21 @@ def test_cli_closes_only_clients_it_owns(monkeypatch, capsys):
     )
     main(["describe", "x"])
     assert created[0].is_closed
+
+
+@pytest.mark.parametrize(
+    ("host", "foreign_host_status", "warned"),
+    [("127.0.0.1", 421, False), ("localhost", 421, False), ("0.0.0.0", 200, True)],
+)
+def test_serve_guards_the_host_header_off_loopback_only(
+    monkeypatch, capsys, host, foreign_host_status, warned
+):
+    served = {}
+    monkeypatch.setattr("loom.store.Store.migrate", lambda self: None)
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: served.update(app=app, **kw))
+    assert main(["serve", "--dsn", "postgresql://unused", "--host", host]) == 0
+    assert served["host"] == host
+    client = TestClient(served["app"], base_url="http://127.0.0.1")
+    response = client.get("/", headers={"host": "evil.example"})
+    assert response.status_code == foreign_host_status
+    assert ("no authentication" in capsys.readouterr().err) is warned

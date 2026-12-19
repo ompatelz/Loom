@@ -38,7 +38,7 @@ def schema_dsn():
 def env(schema_dsn, capsys):
     store = Store(schema_dsn)
     store.migrate()
-    client = TestClient(create_app(store))
+    client = TestClient(create_app(store), base_url="http://127.0.0.1")
 
     def cli(*argv):
         code = main(list(argv), client)
@@ -133,12 +133,15 @@ def test_bounded_worker_runs_the_timer_and_exits(env):
     assert cli("describe", run_id)[1]["waiting_for"]["type"] == "signal"
 
 
-@pytest.mark.parametrize("delay", [-1, True, "1", None])
+@pytest.mark.parametrize("delay", [-1, True, "1", None, 1e13, 1e300])
 def test_invalid_approval_delay_does_not_create_a_run(env, delay):
     _, _, cli, _, _ = env
     code, rejected = cli("start", "w1", "--input", json.dumps({"delay_seconds": delay}))
     assert code == 1
-    assert rejected["detail"] == "delay_seconds must be a finite non-negative number"
+    assert (
+        rejected["detail"]
+        == "delay_seconds must be a finite non-negative number of at most 100 years"
+    )
     code, started = cli("start", "w1", "--input", '{"delay_seconds": 0}')
     assert code == 0 and started["run_id"]
 
@@ -151,14 +154,14 @@ def test_previously_stored_invalid_approval_delay_becomes_terminal(env):
     assert status["status"] == "replay_error"
     assert (
         status["outcome"]["message"]
-        == "delay_seconds must be a finite non-negative number"
+        == "delay_seconds must be a finite non-negative number of at most 100 years"
     )
 
 
 def test_recovery_console_runs_real_workers(schema_dsn):
     from time import monotonic, sleep
 
-    client = TestClient(create_app(Store(schema_dsn)))
+    client = TestClient(create_app(Store(schema_dsn)), base_url="http://127.0.0.1")
     assert client.get("/recovery").status_code == 200
     assert client.get("/recovery/status").json() == {"active": False, "events": []}
     start = {"document": "quarterly-report.pdf"}
@@ -198,7 +201,7 @@ def test_uploaded_document_is_saved_once_and_verified(schema_dsn):
     from hashlib import sha256
     from time import monotonic, sleep
 
-    client = TestClient(create_app(Store(schema_dsn)))
+    client = TestClient(create_app(Store(schema_dsn)), base_url="http://127.0.0.1")
     headers = {"Content-Type": "application/octet-stream"}
     upload = "/recovery/upload?filename=agenda.md"
     assert client.post(upload, content=b"", headers=headers).status_code == 422

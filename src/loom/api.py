@@ -1,5 +1,7 @@
 """Trusted-local HTTP API for starting, inspecting and signalling runs."""
 
+import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
@@ -9,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from loom.documents import MAX_UPLOAD
 from loom.local_worker import DEMO_TYPE, approval_timer
@@ -31,10 +34,108 @@ CLOSES = {
 }
 
 
-Identifier = Annotated[str, Field(pattern=r"\S")]
+TOO_LARGE = "Send a request body no larger than 1 MiB."
+
+MAX_BODY = (
+    1024 * 1024
+)  # JSON bodies (runs, signals, demo start); uploads have their own
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+_LIMITED = re.compile(r"/(runs(/[^/]+/signals/[^/]+)?|recovery/start)")
+_SECURITY_HEADERS = (
+    (b"x-frame-options", b"DENY"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+)
+
+
+class LocalGuard:
+    """Reject foreign Host headers (DNS rebinding) and oversized JSON bodies.
+
+    Sends anti-framing headers. The body is counted as it streams, so an
+    oversized body is cut off at the limit instead of buffered.
+    """
+
+    def __init__(self, app: ASGIApp, hosts: Iterable[str] | None) -> None:
+        self.app = app
+        self.hosts = None if hosts is None else {h.lower() for h in hosts}
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        headers = dict(scope["headers"])
+        host = headers.get(b"host", b"").decode("latin-1").lower()
+        host = (
+            host[: host.find("]") + 1]
+            if host.startswith("[")
+            else host.split(":")[0].rstrip(".")
+        )
+        if self.hosts is not None and host not in self.hosts:
+            return await self._reply(send, 421, "Unrecognized Host header.")
+        limited = scope["method"] == "POST" and _LIMITED.fullmatch(scope["path"])
+        declared = headers.get(b"content-length", b"")
+        if limited and declared.isdigit() and int(declared) > MAX_BODY:
+            return await self._reply(send, 413, TOO_LARGE)
+
+        seen, exceeded, answered = 0, False, False
+
+        async def counted() -> Message:
+            nonlocal seen, exceeded
+            message = await receive()
+            if limited and message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > MAX_BODY:
+                    exceeded = True
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded(message: Message) -> None:
+            nonlocal answered
+            if exceeded:  # FastAPI turns the cut-off body into a 400; say 413 instead
+                if not answered:
+                    answered = True
+                    await self._reply(send, 413, TOO_LARGE)
+                return
+            if message["type"] == "http.response.start":
+                message["headers"] = [*message.get("headers", []), *_SECURITY_HEADERS]
+            await send(message)
+
+        await self.app(scope, counted, guarded)
+
+    async def _reply(self, send: Send, status: int, detail: str) -> None:
+        response = JSONResponse(
+            {"detail": detail},
+            status_code=status,
+            headers={k.decode(): v.decode() for k, v in _SECURITY_HEADERS},
+        )
+        await response({"type": "http"}, None, send)  # type: ignore[arg-type]
+
+
+# PostgreSQL text cannot hold NUL, and keys over the unique-index row limit fail.
+Identifier = Annotated[
+    str, Field(pattern=r"^[^\x00]*[^\s\x00][^\x00]*$", max_length=255)
+]
+
+
+MAX_JSON_DEPTH = 64  # deeper values are stored but cannot be serialized in responses
 
 
 def json_value(value: Any) -> Any:
+    level, depth = [value], 0
+    while level:
+        depth += 1
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError(f"JSON is nested more than {MAX_JSON_DEPTH} levels")
+        level = [
+            child
+            for item in level
+            for child in (
+                item.values()
+                if isinstance(item, dict)
+                else item
+                if isinstance(item, list)
+                else ()
+            )
+        ]
     try:
         canonical_json(value)  # rejects NaN/Infinity and non-JSON types
     except (TypeError, ValueError) as error:
@@ -95,8 +196,12 @@ def describe(run_id: UUID, history: list[RecordedEvent]) -> dict[str, Any]:
     }
 
 
-def create_app(store: Store) -> FastAPI:
+def create_app(
+    store: Store, allowed_hosts: Iterable[str] | None = LOCAL_HOSTS
+) -> FastAPI:
+    """Build the API. `allowed_hosts=None` accepts any Host header."""
     app = FastAPI(title="Loom", version="0.1.0")
+    app.add_middleware(LocalGuard, hosts=allowed_hosts)
 
     @app.get("/", response_class=FileResponse, include_in_schema=False)
     def timeline() -> FileResponse:

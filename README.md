@@ -38,7 +38,7 @@ With `LOOM_DSN` still set, run `uv run --locked python -m loom.recovery_demo`. T
 
 ## Try the approval workflow (API, worker, client)
 
-The demo workflow `approval_demo` waits for a timer (2 seconds by default), then for an `approval` signal, and completes with the approval payload. It needs PostgreSQL and three PowerShell terminals in the Loom folder. The API has no authentication and binds to `127.0.0.1`; it is for trusted local use only.
+The demo workflow `approval_demo` waits for a timer (2 seconds by default), then for an `approval` signal, and completes with the approval payload. It needs PostgreSQL and three PowerShell terminals in the Loom folder. The API has no authentication and binds to `127.0.0.1`; it is for trusted local use only. It answers 421 to a Host header other than `127.0.0.1`, `localhost` or `[::1]` (a guard against DNS rebinding), rejects JSON request bodies over 1 MiB with 413, and sets no CORS headers, so other web pages cannot call it. `loom serve --host` accepts another address, prints a warning, and then accepts any Host header; add authentication before exposing it.
 
 Database, once (reuse the container from the previous section):
 
@@ -95,7 +95,7 @@ uv run --locked loom history $run
 
 The worker runs only `approval_demo`. This demo is separate from the crash demo above: the crash demo (`python -m loom.recovery_demo`) starts its own worker processes and kills one on purpose, while `loom worker` is a single long-lived process you stop yourself.
 
-For `approval_demo`, an explicit `delay_seconds` must be a finite non-negative number. The API rejects invalid delays with HTTP 422 before creating the run. If an older run already contains an invalid delay, the worker records `replay_error` when it next claims that run.
+For `approval_demo`, an explicit `delay_seconds` must be a finite non-negative number of at most 100 years. The API rejects invalid delays with HTTP 422 before creating the run. If an older run already contains an invalid delay, the worker records `replay_error` when it next claims that run.
 
 ## Evidence and scope
 
