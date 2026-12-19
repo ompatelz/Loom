@@ -231,3 +231,42 @@ def test_upload_validation_never_starts_a_run(client, name, headers, body, statu
 def test_recovery_start_validates_document_name(client):
     assert client.post("/recovery/start", json={"document": " "}).status_code == 422
     assert client.get("/recovery/artifacts/nope").status_code == 404
+
+
+def _nested(depth):
+    return {"a": [None] * 2} if depth == 0 else [_nested(depth - 1)]
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "x" * 256, "\x00", " \n"])
+def test_identifiers_postgres_cannot_store_are_422(client, store, bad):
+    for field in ("workflow_id", "workflow_type", "queue"):
+        body = {**START, field: bad}
+        assert client.post("/runs", json=body).status_code == 422
+    rid = client.post("/runs", json=START).json()["run_id"]
+    sig = {"signal_id": bad, "payload": True}
+    assert client.post(f"/runs/{rid}/signals/approval", json=sig).status_code == 422
+    assert store.signals == []
+
+
+def test_maximum_length_identifier_is_accepted(client):
+    assert (
+        client.post("/runs", json={**START, "workflow_id": "x" * 255}).status_code
+        == 200
+    )
+
+
+def test_deeply_nested_input_is_422_and_shallow_input_is_readable(client):
+    deep = client.post(
+        "/runs", json={**START, "workflow_id": "deep", "input": _nested(70)}
+    )
+    assert deep.status_code == 422
+    ok = client.post("/runs", json={**START, "workflow_id": "ok", "input": _nested(40)})
+    assert ok.status_code == 200
+    assert client.get(f"/runs/{ok.json()['run_id']}").status_code == 200
+    sig = {"signal_id": "s", "payload": _nested(70)}
+    assert (
+        client.post(
+            f"/runs/{ok.json()['run_id']}/signals/approval", json=sig
+        ).status_code
+        == 422
+    )

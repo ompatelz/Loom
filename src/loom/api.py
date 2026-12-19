@@ -31,10 +31,32 @@ CLOSES = {
 }
 
 
-Identifier = Annotated[str, Field(pattern=r"\S")]
+# PostgreSQL text cannot hold NUL, and keys over the unique-index row limit fail.
+Identifier = Annotated[
+    str, Field(pattern=r"^[^\x00]*[^\s\x00][^\x00]*$", max_length=255)
+]
+
+
+MAX_JSON_DEPTH = 64  # deeper values are stored but cannot be serialized in responses
 
 
 def json_value(value: Any) -> Any:
+    level, depth = [value], 0
+    while level:
+        depth += 1
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError(f"JSON is nested more than {MAX_JSON_DEPTH} levels")
+        level = [
+            child
+            for item in level
+            for child in (
+                item.values()
+                if isinstance(item, dict)
+                else item
+                if isinstance(item, list)
+                else ()
+            )
+        ]
     try:
         canonical_json(value)  # rejects NaN/Infinity and non-JSON types
     except (TypeError, ValueError) as error:
