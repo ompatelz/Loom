@@ -17,7 +17,7 @@ def approval_timer(run_input: JSONValue) -> Timer:
         return Timer("delay", delay)
     except ValueError as error:
         raise InvalidWorkflowInput(
-            "delay_seconds must be a finite non-negative number"
+            "delay_seconds must be a finite non-negative number of at most 100 years"
         ) from error
 
 

@@ -133,12 +133,15 @@ def test_bounded_worker_runs_the_timer_and_exits(env):
     assert cli("describe", run_id)[1]["waiting_for"]["type"] == "signal"
 
 
-@pytest.mark.parametrize("delay", [-1, True, "1", None])
+@pytest.mark.parametrize("delay", [-1, True, "1", None, 1e13, 1e300])
 def test_invalid_approval_delay_does_not_create_a_run(env, delay):
     _, _, cli, _, _ = env
     code, rejected = cli("start", "w1", "--input", json.dumps({"delay_seconds": delay}))
     assert code == 1
-    assert rejected["detail"] == "delay_seconds must be a finite non-negative number"
+    assert (
+        rejected["detail"]
+        == "delay_seconds must be a finite non-negative number of at most 100 years"
+    )
     code, started = cli("start", "w1", "--input", '{"delay_seconds": 0}')
     assert code == 0 and started["run_id"]
 
@@ -151,7 +154,7 @@ def test_previously_stored_invalid_approval_delay_becomes_terminal(env):
     assert status["status"] == "replay_error"
     assert (
         status["outcome"]["message"]
-        == "delay_seconds must be a finite non-negative number"
+        == "delay_seconds must be a finite non-negative number of at most 100 years"
     )
 
 

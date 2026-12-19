@@ -15,6 +15,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from loom.replay import (
+    MAX_TIMER_SECONDS,
     Activity,
     ActivityCompleted,
     ActivityScheduled,
@@ -102,6 +103,15 @@ def test_replay_rejects_bad_signal_history_and_changed_commands():
         replay(gated, None, [TimerScheduled(Timer("delay", 31))])
     with pytest.raises(ValueError):
         Timer("t", -1)
+
+
+@pytest.mark.parametrize(
+    "seconds", [float("inf"), float("nan"), 1e13, MAX_TIMER_SECONDS + 1]
+)
+def test_timer_rejects_delays_postgresql_cannot_store(seconds):
+    with pytest.raises(ValueError):
+        Timer("t", seconds)
+    assert Timer("t", MAX_TIMER_SECONDS).seconds == MAX_TIMER_SECONDS
 
 
 # ---- PostgreSQL --------------------------------------------------------------
