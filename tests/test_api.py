@@ -203,3 +203,31 @@ def test_signal_rejects_empty_id(client):
     run_id = client.post("/runs", json=START).json()["run_id"]
     body = {"signal_id": ""}
     assert client.post(f"/runs/{run_id}/signals/approval", json=body).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("name", "headers", "body", "status"),
+    [
+        ("a.txt", {"content-type": "text/plain"}, b"x", 415),
+        ("a.exe", {"content-type": "application/octet-stream"}, b"x", 422),
+        ("noext", {"content-type": "application/octet-stream"}, b"x", 422),
+        ("a.txt", {"content-type": "application/octet-stream"}, b"", 422),
+        (
+            "a.txt",
+            {"content-type": "application/octet-stream"},
+            b"x" * 2**21 + b"x",
+            413,
+        ),
+    ],
+)
+def test_upload_validation_never_starts_a_run(client, name, headers, body, status):
+    response = client.post(
+        "/recovery/upload", params={"filename": name}, content=body, headers=headers
+    )
+    assert response.status_code == status
+    assert client.get("/recovery/status").json() == {"active": False, "events": []}
+
+
+def test_recovery_start_validates_document_name(client):
+    assert client.post("/recovery/start", json={"document": " "}).status_code == 422
+    assert client.get("/recovery/artifacts/nope").status_code == 404
